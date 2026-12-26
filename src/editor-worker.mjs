@@ -1,0 +1,188 @@
+import { advanced,allowedKind,stampText } from './phase.mjs';
+import { readOutlines } from './outlines.mjs';
+import * as pdf from 'mupdf';
+import { getDocument,GlobalWorkerOptions } from 'pdfjs-dist';
+import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import fontRaw from './edit-font.ttf?inline';
+import { gate, LIMITS, Refusal, stop, render, replaceLine, locateFullLine } from './engine.mjs';
+import { inventory,plainText } from './document-info.mjs';
+import { localSearch } from './search-local.mjs';
+import { runOperation,imageDimensions } from './operations.mjs';
+GlobalWorkerOptions.workerSrc=pdfWorker;
+const font=Uint8Array.from(atob(fontRaw.split(',')[1]),c=>c.charCodeAt(0));
+const overlay=new Set(['image','add-text','drawn-mark','stamp']);
+const assembly=new Set(['reorder','omit','split','merge']);
+const same=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
+const shapeSafe=bytes=>{if(!(bytes instanceof Uint8Array)||bytes.length>LIMITS.bytes)stop('limit');if(String.fromCharCode(...bytes.subarray(0,5))!=='%PDF-')stop('not-pdf');};
+const text=(items)=>items.map(x=>(x.str??'')+(x.hasEOL?'\n':'')).join('');
+async function reader(bytes,detail=false){
+ const task=getDocument({data:Uint8Array.from(bytes),disableFontFace:true,useSystemFonts:false,isEvalSupported:false,verbosity:0,stopAtErrors:true,disableAutoFetch:true});
+ try{const doc=await task.promise,result=[];if(doc.numPages>LIMITS.pages)stop('limit');
+  for(let n=1;n<=doc.numPages;n++){
+   const p=await doc.getPage(n), tx=(await p.getTextContent()).items;
+   if(!detail){result.push(text(tx));continue;}
+   const viewport=p.getViewport({scale:1});
+   let line='',lines=[],y=null,lastHasEOL=false,size=0,parts=[],fragments=[],multi=false;
+   const save=()=>{if(!line.trim())return;const f=fragments.sort((a,b)=>a.x-b.x);if(f.some((r,i)=>i>0&&r.x-f[i-1].end>viewport.width*.13))multi=true;lines.push({text:line.trim(),y,size,position:parts.length===1&&p.rotate===0?parts[0]:null});};
+   for(const t of tx){
+    if(!('str' in t))continue;
+    const [x,yy]=viewport.convertToViewportPoint(t.transform[4],t.transform[5]);
+    if(y!==null&&(Math.abs(yy-y)>2||lastHasEOL)){save();line='';y=null;size=0;parts=[];fragments=[];}
+    if(t.str.trim()){
+     if(y===null)y=yy;
+     if(Number.isFinite(x)&&Number.isFinite(t.width))fragments.push({x,end:x+t.width});
+     if(['rtl','ltr'].includes(t.dir)&&Number.isFinite(t.width)&&t.width>0)parts.push({x,y:yy,width:t.width,dir:t.dir});
+     else parts.push(null);
+    }
+    line+=t.str;lastHasEOL=t.hasEOL;size=Math.max(size,Math.hypot(t.transform[2],t.transform[3]));
+   }
+   save();
+   result.push({lines:lines.slice(0,801),width:viewport.width,height:viewport.height,text:!!text(tx).trim(),multi,bounded:lines.length<=800});
+  }return result;
+ }finally{await task.destroy();}
+}
+function approved(bytes){shapeSafe(bytes);const d=new pdf.PDFDocument(bytes);try{const n=gate(d);for(let i=0;i<n;i++){
+  const p=d.loadPage(i);try{const [x,y,r,b]=p.getBounds(),w=Math.ceil(r-x),h=Math.ceil(b-y);if(w<1||h<1||w*h>LIMITS.pixels||[x,y].some(v=>v!==0))stop('limit');}finally{p.destroy();}
+ }return n;}finally{d.destroy();}}
+function blockStaleThumbnails(bytes){
+ const d=new pdf.PDFDocument(bytes);
+ try{for(let i=0;i<d.countPages();i++)if(!d.findPage(i).get('Thumb').isNull())stop('thumbnail');}
+ finally{d.destroy();}
+}
+function publicPages(p){return p.map(({width,height,text,bounded})=>({width,height,text,bounded}));}
+function titleAt(p){
+ const pool=p.lines.filter(x=>x.y>0&&x.y<=p.height*.33&&x.size>=15&&x.text.length>=3&&x.text.length<=80).sort((a,b)=>b.size-a.size||a.y-b.y);
+ if(!p.bounded||!pool.length)return null;
+ if(pool.length>1&&pool[0].size<pool[1].size*1.2)return null;
+ return pool[0].text;
+}
+function requestRefusal(reason,index=null){return {ok:false,reason,index};}
+function targetFor(step,info){
+ if(step.kind==='title'){
+  const page=info[step.page];const old=page&&titleAt(page);
+  if(!old)return requestRefusal('title');
+  return {...step,kind:'replace',old,title:true};
+ }
+ if(step.kind==='replace'){
+  const loose=s=>s.replace(/[\t \u00a0\u202f]+/gu,' ').replace(/[״“”„]/gu,'"');
+  const find=(fn)=>info.flatMap((p,i)=>(step.page===null||step.page===i)&&p.bounded?p.lines.filter(l=>fn(l.text)).map(l=>({page:i,line:l.text})):[]);
+  if(info.some((p,i)=>(step.page===null||step.page===i)&&!p.bounded))return requestRefusal('exact-target');
+  const exact=find(s=>s===step.old);
+  const list=exact.length?exact:find(s=>loose(s)===loose(step.old));
+  if(list.length>1)return {...requestRefusal(new Set(list.map(x=>x.page)).size>1?'ambiguous':'ambiguous-in-page'),count:list.length};
+  if(list.length===1)return {...step,page:list[0].page,old:list[0].line,normalized:!exact.length};
+  return requestRefusal('exact-target');
+ }
+ return {...step};
+}
+async function edit(bytes,steps,extra){
+ const n=approved(bytes);blockStaleThumbnails(bytes);const info=await reader(bytes,true);if(info.length!==n)stop('output');
+ if(!Array.isArray(steps)||steps.length<1||steps.length>4)stop('request');
+ let working=bytes, ids=Array.from({length:n},(_,i)=>i), changes=[], affected=new Set();
+ for(const [j,step] of steps.entries()){
+  if(!step||typeof step.kind!=='string'||!allowedKind(step.kind))return requestRefusal('request',j);
+  const index=ids.indexOf(step.page);
+  if(step.page!==null&&index<0)return requestRefusal('page-plan',j);
+  let out,sources=[working],finalIds=ids,hit=index;
+  if(step.kind==='replace'||step.kind==='title'){
+   const current=await reader(working,true), target=targetFor({...step,page:index<0?null:index},current);
+   if(target.ok===false)return requestRefusal(target.reason,j);
+   hit=target.page;
+   out=await replaceLine(working,target.old,target.replacement,reader,hit);
+   if(out.ok)changes.push({kind:'replace',id:ids[hit],old:target.old,next:target.replacement,title:target.title??false});
+  }else if(step.kind==='blank'||step.kind==='duplicate'){
+   if(steps.length!==1)return requestRefusal('request',j);
+   out=await runOperation(sources,{kind:step.kind,page:index},reader,font);
+   if(out.ok){
+    const newId={kind:step.kind,origin:ids[index]};
+    finalIds=out.order.map((old,i)=>i===index+1?newId:ids[old]);affected.add(newId);
+    changes.push({kind:step.kind,id:ids[index]});
+   }
+  }else if(step.kind==='rotate'){
+   out=await runOperation(sources,{kind:'rotate',page:index,turn:step.turn},reader,font);
+   if(out.ok)changes.push({kind:'rotate',id:ids[index],turn:step.turn});
+  }else if(overlay.has(step.kind)){
+   const marking=step.kind==='stamp';const stamped=marking?stampText(step.stamp,step.date):null;
+   if(marking&&!stamped)return requestRefusal('request',j);
+   out=await runOperation(sources,{...step,kind:marking?'add-text':step.kind,...(marking?{text:stamped}:{}),page:index},reader,font);
+   if(out.ok)changes.push({kind:step.kind,id:ids[index],...(marking?{text:stamped}:{})});
+  }else if(assembly.has(step.kind)){
+   if(step.kind==='merge'){
+    if(steps.length!==1||!extra?.length)return requestRefusal('merge-input',j);
+    sources=[working,...extra]; const counts=sources.map(approved);
+    const sourceRows=counts.flatMap((k,doc)=>Array.from({length:k},(_,page)=>({doc,page})));
+    const plan=step.selected??sourceRows;
+    const idsByDoc=(x)=>x.doc===0?ids[x.page]:`m${x.doc}:${x.page}`;
+    finalIds=plan.map(idsByDoc);
+    out=await runOperation(sources,{kind:'merge',pages:plan},reader,font);
+   }else{
+    if(!Array.isArray(step.order)||step.order.some(id=>!ids.includes(id)))return requestRefusal('page-plan',j);
+    const plan=step.order.map(id=>({doc:0,page:ids.indexOf(id)}));
+    finalIds=step.order;out=await runOperation(sources,{kind:step.kind,pages:plan},reader,font);
+   }
+   if(out.ok){changes.push({kind:step.kind,id:step.page,order:finalIds});if(hit>=0)affected.add(ids[hit]);for(const id of finalIds)affected.add(id);}
+  }else return requestRefusal('request',j);
+  if(!out?.ok)return requestRefusal(out?.reason??'output',j);
+  if(hit>=0)affected.add(ids[hit]);working=out.output;ids=finalIds;
+  self.postMessage({type:'progress',current:j+1,total:steps.length});
+ }
+ const validation=approved(working);blockStaleThumbnails(working);const final=await reader(working,true);
+ if(validation!==ids.length||final.length!==ids.length)stop('output');
+ // Confirm every page named in the plan can be rendered from the exact output.
+ const added=ids.findIndex(id=>id&&typeof id==='object');
+ const first=added>=0?added:ids.findIndex(id=>affected.has(id));const focus=first<0?0:first;
+ const png=render(working,focus);
+ return {ok:true,output:working,pages:publicPages(final),order:ids,changes,focus,png};
+}
+function snapTarget(page,{x,y}){
+ if(!page?.bounded||![x,y].every(Number.isFinite))return null;
+ const lines=page.lines.filter(l=>l.position&&l.size>=9&&l.size<=44)
+  .map(l=>({...l,dist:Math.abs(l.y-y),horizontalDistance:Math.max(0,l.position.x-x,x-(l.position.x+l.position.width))}))
+  .filter(l=>l.dist<=22&&l.horizontalDistance>=6&&l.horizontalDistance<=140&&(l.position.dir==='rtl'?x<=l.position.x-6:x>=l.position.x+l.position.width+6)).sort((a,b)=>a.dist-b.dist||a.horizontalDistance-b.horizontalDistance);
+ if(!lines.length||lines[1]&&(lines[1].dist-lines[0].dist<4))return null;
+ const {position:p,size}=lines[0];const anchor=x;
+ if(anchor<4||anchor>page.width-4||p.y<4||p.y>page.height-4)return null;
+ return {x:anchor,y:p.y,size,direction:p.dir,align:p.dir==='rtl'?'right':'left',reference:[p.x,p.y-size,p.x+p.width,p.y+size*.35]};
+}
+self.onmessage=async({data:m})=>{
+ try{
+  if(m.type==='warm'){await reader(m.bytes);self.postMessage({id:m.id,ok:true});return;}
+  let result;
+  if(m.type==='inspect'){
+   const n=approved(m.bytes), p=await reader(m.bytes,true);if(p.length!==n)stop('output');
+   result={ok:true,pages:publicPages(p),png:render(m.bytes,0)};
+  }else if(m.type==='page'){
+   approved(m.bytes);result={ok:true,png:render(m.bytes,m.index)};
+  }else if(m.type==='outline'){
+   if(!advanced)stop('request');approved(m.bytes);const d=new pdf.PDFDocument(m.bytes);try{result={ok:true,...readOutlines(d)};}finally{d.destroy();}
+  }else if(m.type==='inventory'){
+   if(!advanced)stop('request');shapeSafe(m.bytes);result={ok:true,...inventory(m.bytes)};
+  }else if(m.type==='extract'){
+   if(!advanced)stop('request');
+   const n=approved(m.bytes),pages=await reader(m.bytes,true);if(pages.length!==n)stop('output');
+   result={ok:true,...plainText(pages,m.index)};
+  }else if(m.type==='search'){
+   if(!advanced)stop('request');
+   const n=approved(m.bytes),pages=await reader(m.bytes,true);if(pages.length!==n)stop('output');
+   const found=localSearch(pages,m.q,m.mode);if(!found)stop('request');
+   const counts=new Map();for(const x of found.matches)if(x.whole)counts.set(x.page,(counts.get(x.page)??0)+1);
+   const matches=found.matches.map(x=>({...x,box:x.whole&&counts.get(x.page)===1?locateFullLine(m.bytes,x.page,x.text):null}));
+   result={ok:true,matches,limited:found.limited,hasText:found.hasText};
+  }else if(m.type==='snap'){
+   if(!advanced)stop('request');
+   const n=approved(m.bytes);if(!Number.isInteger(m.index)||m.index<0||m.index>=n)stop('page-plan');
+   const p=(await reader(m.bytes,true))[m.index];const target=snapTarget(p,m);
+   result=target?{ok:true,target,png:render(m.bytes,m.index)}:requestRefusal('snap');
+  }else if(m.type==='image-info'){result={ok:true,...imageDimensions(m.bytes)};
+  }else if(m.type==='edit'){result=await edit(m.bytes,m.steps,m.extra);}
+  else if(m.type==='resolve'){const n=approved(m.bytes),p=await reader(m.bytes,true);if(p.length!==n)stop('output');
+   const targets=[];for(const [i,s] of m.steps.entries()){
+    if(!allowedKind(s.kind)){result=requestRefusal('request',i);break;}
+    if(s.kind==='replace'||s.kind==='title'){const q=targetFor(s,p);if(q.ok===false){result={...q,index:i};break;}targets.push(q);}else targets.push(s);
+   }result??={ok:true,steps:targets};
+  }else stop('request');
+  self.postMessage({id:m.id,...result},[result.png?.buffer,result.output?.buffer].filter(Boolean));
+ }catch(e){self.postMessage({id:m.id,ok:false,reason:e instanceof Refusal?e.message:'unreadable'});}
+};
+
+self.postMessage({type:"boot"});

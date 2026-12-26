@@ -1,0 +1,23 @@
+{
+  "name": "kav-pdf",
+  "version": "1.1.0-preview.1",
+  "scripts": {
+    "dev": "vite --mode core",
+    "build": "vite build --mode core",
+    "build:core": "vite build --mode core --outDir dist-core",
+    "build:preview": "vite build --mode preview",
+    "test:core": "node test/core-browser.mjs"
+  },
+  "dependencies": {
+    "bidi-js": "1.1.0",
+    "mupdf": "1.28.6",
+    "pdfjs-dist": "6.5.438"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1",
+    "vite": "8.4.6"
+  },
+  "type": "module",
+  "private": true,
+  "license": "AGPL-3.0-or-later"
+}

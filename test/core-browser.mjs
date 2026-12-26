@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {readFile,mkdir} from 'node:fs/promises';
+import {resolve,extname} from 'node:path';
+import { chromium } from 'playwright';
+import { readPdfText } from './read-pdf.mjs';
+const root=resolve('dist-core'), out=resolve(process.env.V1_EVIDENCE??'test-output/core');
+await mkdir(out,{recursive:true});
+const mime={'.html':'text/html','.css':'text/css','.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm','.ttf':'font/ttf'};
+const s=createServer(async(q,r)=>{try{const p=new URL(q.url,'http://localhost').pathname;const f=resolve(root,'.'+(p==='/'?'/index.html':p));if(!f.startsWith(root+'/'))throw Error('path');const b=await readFile(f);r.writeHead(200,{'Content-Type':mime[extname(f)]??'application/octet-stream'});r.end(b);}catch{r.writeHead(404);r.end();}});
+await new Promise(r=>s.listen(0,'127.0.0.1',r));
+const browser=await chromium.launch({executablePath:process.env.CHROME});
+try{
+ const ctx=await browser.newContext({acceptDownloads:true});const p=await ctx.newPage(),requests=[],errors=[];
+ p.on('request',r=>{if(r.url().startsWith('http'))requests.push(r.url());});p.on('pageerror',e=>errors.push(e.message));
+ await p.goto(`http://127.0.0.1:${s.address().port}`);await p.waitForFunction(()=>!document.querySelector('#demo').disabled);
+ assert.equal(await p.locator('html').getAttribute('data-editor-phase'),'1.0');const warm=requests.length;await ctx.setOffline(true);
+ await p.locator('#demo').click();await p.locator('#work').waitFor({state:'visible'});
+ for(const id of ['search-panel','outline-panel','device-draft','document-tools','page-cw','page-ccw','share','entry-report'])assert(await p.locator('#'+id).isHidden(),id);
+ for(const kind of ['stamp','rotate','blank','duplicate'])assert.equal(await p.locator(`option[value="${kind}"]`).count(),0,kind);
+ const ask=async text=>{await p.locator('#instruction').fill(text);await p.locator('#interpret').click();};
+ await ask('סובב את עמוד 1 ימינה');await p.locator('#clarification').waitFor({state:'visible'});
+ assert.match(await p.locator('#question').innerText(),/תצוגת הליבה/);assert(await p.locator('#proposal').isHidden());
+ await ask('החלף את ׳מחיר 150 ש"ח׳ ב׳מחיר 175 ש"ח׳ בעמוד 1');await p.locator('#proposal').waitFor();
+ assert.equal(await p.locator('#plan-list mark').count(),2);await p.locator('#prepare').click();
+ await p.waitForFunction(()=>!document.querySelector('#commit').disabled);
+ await p.locator('#comparison').scrollIntoViewIfNeeded();await p.screenshot({path:out+'/comparison.png',animations:'disabled'});
+ await p.locator('#commit').click();const [d]=await Promise.all([p.waitForEvent('download'),p.locator('#download').click()]);
+ await d.saveAs(out+'/result.pdf');const lines=(await readPdfText(await readFile(out+'/result.pdf'))).join(' ');
+ assert.match(lines,/מחיר 175/);assert.doesNotMatch(lines,/מחיר 150/);assert(await p.locator('#share').isHidden());
+ assert.deepEqual(await p.evaluate(async()=>indexedDB.databases()),[]);assert.equal(requests.length,warm);assert.deepEqual(errors,[]);
+ console.log('PASS core: extended controls and command gated, exact diff and real edit/download, zero post-warmup HTTP and no IndexedDB or errors');
+}finally{await browser.close();await new Promise(r=>s.close(r));}
