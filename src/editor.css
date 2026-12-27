@@ -145,3 +145,52 @@ footer{padding:1rem .2rem 1.6rem;text-align:center}
  .opening-small #demo{width:auto}
 }
 @media(max-width:770px){.docbar .actions{max-width:none;flex-shrink:1}}
+
+/* 2026-12-27 mobile work screen: document first, no brand/stage header,
+   short sticky approve bar for click-a-word changes. */
+/* Work screen: no masthead, no footer, one compact toolbar row. */
+body.doc-open header,body.doc-open footer{display:none}
+.brand small:empty{display:none}
+body.doc-open .notice{margin:.35rem 0;padding:.35rem .7rem;font-size:.88rem}
+.docbar{padding:.4rem .1rem}
+#more-work{margin-top:.4rem}
+#more-work>summary{padding:.5rem .2rem}
+.change-line{margin-block:.35rem}
+.change-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:.15rem .35rem;margin-top:.1rem}
+.change-row .literal{overflow-wrap:anywhere}
+.change-arrow{color:var(--muted);font-weight:700}
+/* Short approve bar: sticky at the bottom, document stays visible above it. */
+#approve-bar{position:fixed;inset-inline:0;bottom:0;z-index:20;display:flex;align-items:center;gap:.5rem;
+ padding:.55rem .7rem calc(.55rem + env(safe-area-inset-bottom));
+ background:#fff;border-top:1px solid var(--line);box-shadow:0 -4px 18px #1d352426}
+#approve-bar[hidden]{display:none}
+#approve-summary{flex:1 1 auto;min-width:0;margin:0;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#approve-commit{flex:0 0 auto;min-height:54px;font-size:1.08rem;padding:.7rem 1.5rem;border-radius:.8rem}
+#approve-cancel{flex:0 0 auto;min-height:54px;padding:.7rem 1.1rem;border-radius:.8rem}
+body.approving{padding-bottom:84px}
+body.approving .paper-canvas{max-height:calc(100dvh - 300px)}
+@media(max-width:770px){
+ /* Filename + summary hidden on mobile: toolbar alone, one row. */
+ .doc-meta{display:none}
+ .docbar{gap:.3rem;padding:.35rem 0}
+ .toolbar{gap:.35rem}
+ .toolbar button{min-height:48px;font-size:.95rem;padding:.45rem .3rem;border-radius:.65rem}
+ .toolbar #download{flex:1.25;font-size:1.02rem;padding-inline:.3rem}
+ .toolbar .small-btn{font-size:.9rem;padding-inline:.3rem}
+ .viewer-head{flex-wrap:nowrap}
+ .click-hint{font-size:.92rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .zoom-bar{flex:0 0 auto;gap:.3rem}
+ .zoom-bar button{min-width:44px;min-height:44px;padding:.35rem .45rem}
+ .page-nav{margin:.25rem 0}
+ .paper-canvas{max-height:calc(100dvh - 185px);min-height:56dvh}
+ :root{--paper-max-h:calc(100dvh - 200px)}
+ body.approving .paper-canvas{max-height:calc(100dvh - 270px)}
+ #approve-summary{font-size:.95rem}
+ #approve-commit{padding-inline:1.1rem}
+}
+.paper-canvas{min-height:12rem}
+@media(max-width:770px){
+ #zoom-value{display:none}
+ .zoom-bar button{min-width:42px;padding:.35rem .4rem}
+ .click-hint{font-size:.9rem}
+}

@@ -391,30 +391,57 @@ export function render(bytes,index){
 // Click-to-edit: locate the word under a point (PDF points, top-left origin
 // as rendered). Returns visual-order text; the caller matches it against the
 // logical line and refuses to guess when the match is not unique.
+function mergedLines(s){
+  // MuPDF splits one visual line into several structured lines when the
+  // text is fragmented over runs/fonts. Merge by baseline so a clicked
+  // word is the whole word, not one fragment of it.
+  const groups=[];
+  for(const {dir,w,chars} of s.lines){
+    if(w!==0||Math.abs(dir[0]-1)>.001||Math.abs(dir[1])>.001||!chars.length)continue;
+    const base=chars[0].origin[1];
+    let g=groups.find(g=>Math.abs(g.baseline-base)<=2);
+    if(!g){g={baseline:base,chars:[]};groups.push(g);}
+    g.chars.push(...chars);
+  }
+  return groups.map(g=>{
+    const seq=[...g.chars].sort((a,b)=>a.origin[0]-b.origin[0]);
+    const size=seq.reduce((m,c)=>Math.max(m,c.size),0);
+    // Insert a space where a wide gap separates words but no space glyph
+    // was emitted (common between label and value in official forms).
+    let text='';
+    seq.forEach((c,i)=>{
+      if(i&&c.c!==' '&&seq[i-1].c!==' '&&c.box[0]-seq[i-1].box[2]>size*.35)text+=' ';
+      text+=c.c;
+    });
+    return {seq,text:text.trim(),size,baseline:g.baseline,
+      box:[Math.min(...seq.map(c=>c.box[0])),Math.min(...seq.map(c=>c.box[1])),
+           Math.max(...seq.map(c=>c.box[2])),Math.max(...seq.map(c=>c.box[3]))]};
+  }).sort((a,b)=>a.baseline-b.baseline);
+}
 export function wordAt(input,pageIndex,x,y){
   let d;
   try{
     d=new pdf.PDFDocument(input);const n=gate(d);
     if(!Number.isInteger(pageIndex)||pageIndex<0||pageIndex>=n||![x,y].every(Number.isFinite))return null;
     const s=snapshots(d,n,[pageIndex])[0];
-    for(const {dir,w,chars} of s.lines){
-      if(w!==0||Math.abs(dir[0]-1)>.001||Math.abs(dir[1])>.001)continue;
-      const seq=[...chars].sort((a,b)=>a.origin[0]-b.origin[0]);
-      if(!seq.length)continue;
-      const box=[Math.min(...seq.map(c=>c.box[0])),Math.min(...seq.map(c=>c.box[1])),Math.max(...seq.map(c=>c.box[2])),Math.max(...seq.map(c=>c.box[3]))];
+    for(const line of mergedLines(s)){
+      const {seq,box,size}=line;
       if(x<box[0]-2||x>box[2]+2||y<box[1]-3||y>box[3]+3)continue;
-      const size=seq[0].size;
       const words=[];let cur=[];
       for(const c of seq){
         if(c.c===' '||c.c==='\t'){if(cur.length)words.push(cur);cur=[];continue;}
-        if(cur.length&&c.box[0]-cur.at(-1).box[2]>size*.45){words.push(cur);cur=[];}
+        if(cur.length&&c.box[0]-cur.at(-1).box[2]>size*.35){words.push(cur);cur=[];}
         cur.push(c);
       }
       if(cur.length)words.push(cur);
-      const hit=words.find(wd=>x>=wd[0].box[0]-2&&x<=wd.at(-1).box[2]+2);
+      const hit=words.find(wd=>x>=wd[0].box[0]-2&&x<=wd.at(-1).box[2]+2)
+        ??words.reduce((best,wd)=>{const cx=(wd[0].box[0]+wd.at(-1).box[2])/2;
+          return !best||Math.abs(cx-x)<best.d?{wd,d:Math.abs(cx-x)}:best;},null)?.wd;
       if(!hit)return null;
-      const wbox=[Math.min(...hit.map(c=>c.box[0])),Math.min(...hit.map(c=>c.box[1])),Math.max(...hit.map(c=>c.box[2])),Math.max(...hit.map(c=>c.box[3]))];
-      return {word:hit.map(c=>c.c).join(''),box:wbox,size,line:seq.map(c=>c.c).join(''),lineBox:box,baseline:hit[0].origin[1]};
+      const wbox=[Math.min(...hit.map(c=>c.box[0])),Math.min(...hit.map(c=>c.box[1])),
+                  Math.max(...hit.map(c=>c.box[2])),Math.max(...hit.map(c=>c.box[3]))];
+      return {word:hit.map(c=>c.c).join(''),box:wbox,size:hit[0].size,
+              line:line.text,lineBox:box,baseline:hit[0].origin[1]};
     }
     return null;
   }catch{return null;}finally{d?.destroy();}
@@ -424,14 +451,9 @@ export function pageLines(input,pageIndex){
   try{
     d=new pdf.PDFDocument(input);const n=gate(d);
     if(!Number.isInteger(pageIndex)||pageIndex<0||pageIndex>=n)return [];
-    const s=snapshots(d,n,[pageIndex])[0],out=[];
-    for(const {dir,w,chars} of s.lines){
-      if(w!==0||Math.abs(dir[0]-1)>.001||Math.abs(dir[1])>.001||!chars.length)continue;
-      const seq=[...chars].sort((a,b)=>a.origin[0]-b.origin[0]);
-      const text=seq.map(c=>c.c).join('').trim();if(!text)continue;
-      out.push({text,box:[Math.min(...seq.map(c=>c.box[0])),Math.min(...seq.map(c=>c.box[1])),Math.max(...seq.map(c=>c.box[2])),Math.max(...seq.map(c=>c.box[3]))],size:seq[0].size});
-    }
-    return out.slice(0,200);
+    const s=snapshots(d,n,[pageIndex])[0];
+    return mergedLines(s).filter(l=>l.text)
+      .map(l=>({text:l.text,box:l.box,size:l.size})).slice(0,200);
   }catch{return [];}finally{d?.destroy();}
 }
 
@@ -521,4 +543,209 @@ export async function replaceLineStyled(input,old,replacement,readLogicalPages,o
     return {ok:true,output,pages:n,page:r.p,box:newSpan.box,oldBox:box,changedPixels,kind:'styled',font:'library',fontSize:size,old,new:replacement};
   }catch(e){return {ok:false,reason:e instanceof Refusal?e.message:'unreadable'};}
   finally{font?.destroy();fallbackFont?.destroy();out?.destroy();d?.destroy();src?.destroy();}
+}
+
+// Geometry replacement for fragmented lines: when the old text is split over
+// several Tj/TJ runs, fonts or positions (the usual case in real official
+// documents), replaceLine/replaceLineStyled refuse 'unisolated' because no
+// single run holds it. This path does not care how the old text was emitted:
+// it removes every glyph whose centre lies in the caller's box with a real
+// MuPDF redaction (text removed from the content stream, images and line art
+// untouched), then draws the new text in a supplied library font at the same
+// baseline and anchored edge (right for Hebrew, left otherwise).
+//
+//   replaceAtGeometry(input, {
+//     page,                 // 0-based page index
+//     box,                  // [x0,y0,x1,y1] MuPDF page points, top-left origin
+//                           // (as wordAt/pageLines return); a name box inside a
+//                           // line, or the whole line box — same call
+//     baseline,             // optional; derived from the glyphs in the box
+//     size,                 // optional; derived from the glyphs in the box
+//     oldText,              // optional logical text expected inside the box;
+//                           // verified against the glyphs found there
+//     newText,              // logical replacement text
+//     fontBytes,            // library font for the new text (required)
+//     fallbackBytes,        // optional companion font (digits/Latin)
+//     sizeOverride,         // optional, wins over size
+//     color,                // optional [r,g,b] 0..1, default black
+//   }, readLogicalPages)
+//
+// Returns {ok:true,output,pages,page,box,oldBox,redactBox,baseline,fontSize,
+// changedPixels,kind:'geometry',old,new} or {ok:false,reason} with the same
+// reason vocabulary as the other paths. Nothing is returned unless the output
+// verifies: extraction holds the new text and (when it was unique) no longer
+// holds the old, every other glyph on the page is unchanged, other pages are
+// unchanged, and pixels change only around the old/new glyph union.
+export async function replaceAtGeometry(input,opts,readLogicalPages){
+  let src,d,out,font,fallbackFont,pageObj;
+  try{
+    const {page,box,oldText=null,newText,fontBytes,fallbackBytes=null}=opts??{};
+    if(!(input instanceof Uint8Array)||input.length>LIMITS.bytes||!(fontBytes instanceof Uint8Array))stop('limit');
+    if(view(input.subarray(0,5))!=='%PDF-')stop('not-pdf');
+    if(!SAFE.test(newText??'')||newText.trim()!==newText)stop('request');
+    if(oldText!==null&&(!SAFE.test(oldText)||oldText.trim()!==oldText||norm(oldText)===norm(newText)))stop('request');
+    if(!Array.isArray(box)||box.length!==4||!box.every(Number.isFinite)||box[2]<=box[0]||box[3]<=box[1])stop('request');
+    if(opts.color!==undefined&&(!Array.isArray(opts.color)||opts.color.length!==3||opts.color.some(v=>!Number.isFinite(v)||v<0||v>1)))stop('request');
+    if(typeof readLogicalPages!=='function')stop('output');
+    src=new pdf.PDFDocument(input);const n=gate(src);
+    if(!Number.isInteger(page)||page<0||page>=n)stop('page-plan');
+    const rotate=src.findPage(page).getInheritable('Rotate');
+    if(rotate.isNumber()&&((rotate.asNumber()%360)+360)%360!==0)stop('complex'); // horizontal pages only
+    const baselinePages=snapshots(src,n),snap=baselinePages[page],pageBox=snap.b;
+    if(box[0]<pageBox[0]-2||box[1]<pageBox[1]-2||box[2]>pageBox[2]+2||box[3]>pageBox[3]+2)stop('request');
+    // Glyphs to remove: centre inside the caller's box. Neighbours that only
+    // touch the box edge stay, and are protected again below.
+    const selected=snap.chars.filter(c=>{
+      const cx=(c.box[0]+c.box[2])/2,cy=(c.box[1]+c.box[3])/2;
+      return cx>=box[0]&&cx<=box[2]&&cy>=box[1]&&cy<=box[3];
+    });
+    if(!selected.length)stop('not-found');
+    const median=a=>[...a].sort((x,y)=>x-y)[Math.floor(a.length/2)];
+    const size=opts.sizeOverride??opts.size??median(selected.map(c=>c.size));
+    if(!Number.isFinite(size)||size<6||size>72)stop('request');
+    const baseline=opts.baseline??median(selected.map(c=>c.origin[1]));
+    if(!Number.isFinite(baseline)||baseline<pageBox[1]+1||baseline>pageBox[3]-1)stop('request');
+    if(selected.some(c=>Math.abs(c.origin[1]-baseline)>Math.max(2,size*.6)))stop('unisolated'); // box spans lines
+    const counts=s=>{const m=new Map();for(const c of norm(s))m.set(c,(m.get(c)??0)+1);return m;};
+    const selectedText=[...selected].sort((a,b)=>a.origin[0]-b.origin[0]).map(c=>c.c).join('');
+    const oldCounts=counts(oldText??selectedText);
+    if(oldText!==null){
+      const found=counts(selectedText);
+      if(found.size!==oldCounts.size||[...oldCounts].some(([c,k])=>found.get(c)!==k))stop('unisolated');
+    }
+    const logical=await readLogicalPages(input);
+    if(logical.length!==n)stop('output');
+    const beforeCounts=counts(logical[page]);
+    if([...oldCounts].some(([c,k])=>(beforeCounts.get(c)??0)<k))stop('logical-order');
+    const oldBox=[Math.min(...selected.map(c=>c.box[0])),Math.min(...selected.map(c=>c.box[1])),
+                  Math.max(...selected.map(c=>c.box[2])),Math.max(...selected.map(c=>c.box[3]))];
+    const chosen=new Set(selected),others=snap.chars.filter(c=>!chosen.has(c));
+    // Redaction rect: glyph union plus a hair of padding, shrunk until no
+    // neighbouring glyph or image is touched.
+    let redactBox=null;
+    for(const pad of [0.75,0.25,0]){
+      const rect=[oldBox[0]-pad,oldBox[1]-pad,oldBox[2]+pad,oldBox[3]+pad];
+      if(!others.some(c=>overlap(c.box,rect))&&!snap.images.some(a=>overlap(a,rect))){redactBox=rect;break;}
+    }
+    if(!redactBox)stop('overlap');
+    // New text in the library font, visual-order runs with positions.
+    font=new pdf.Font('KavLibraryFont',fontBytes);
+    if(fallbackBytes)fallbackFont=new pdf.Font('KavLatinFont',fallbackBytes);
+    const newVisual=visual(newText),runs=[];
+    for(const c of newVisual){
+      let f=font,g=font.encodeCharacter(c);
+      if((g<=0||g>65535)&&fallbackFont){const fg=fallbackFont.encodeCharacter(c);if(fg>0&&fg<=65535){f=fallbackFont;g=fg;}}
+      if(g<=0||g>65535)stop('missing-glyph');
+      const last=runs.at(-1);
+      if(last&&last.font===f)last.glyphs.push(g);else runs.push({font:f,glyphs:[g]});
+    }
+    const rtl=/[\u05d0-\u05ea]/.test(newText);
+    // Available room on this baseline between neighbouring glyphs. If the
+    // new text is wider, shrink it minimally (never below 70% or 6pt)
+    // instead of refusing; same size whenever it fits.
+    let effSize=size;
+    const measure=sz=>runs.reduce((a,r)=>a+sz*r.glyphs.reduce((x,g)=>x+r.font.advanceGlyph(g),0),0);
+    let width=measure(effSize);
+    const sameLine=others.filter(c=>Math.abs(c.origin[1]-baseline)<=Math.max(2,size*.6));
+    const leftBound=Math.max(pageBox[0]+1,...sameLine.filter(c=>c.box[2]<=oldBox[0]+1).map(c=>c.box[2]+1));
+    const rightBound=Math.min(pageBox[2]-1,...sameLine.filter(c=>c.box[0]>=oldBox[2]-1).map(c=>c.box[0]-1));
+    const avail=rtl?oldBox[2]-leftBound:rightBound-oldBox[0];
+    if(width>avail&&avail>0){
+      const scaled=size*avail/width;
+      if(scaled>=Math.max(6,size*.7)){effSize=scaled;width=measure(effSize);}
+    }
+    for(const r of runs)r.width=effSize*r.glyphs.reduce((a,g)=>a+r.font.advanceGlyph(g),0);
+    const left=rtl?oldBox[2]-width:oldBox[0];
+    if(left<pageBox[0]+1||left+width>pageBox[2]-1)stop('width');
+    const proposed=[left,baseline-effSize*1.07,left+width,baseline+effSize*.3];
+    const shrunk=[proposed[0]+.5,proposed[1]+.5,proposed[2]-.5,proposed[3]-.5];
+    if(others.some(c=>overlap(c.box,shrunk)))stop('width'); // would paint over a neighbour
+    // Remove the old glyphs for real, then draw the new text.
+    d=new pdf.PDFDocument(input);
+    pageObj=d.loadPage(page);
+    const annot=pageObj.createAnnotation('Redact');
+    annot.setRect(redactBox);
+    pageObj.applyRedactions(false,pdf.PDFPage.REDACT_IMAGE_NONE,pdf.PDFPage.REDACT_LINE_ART_NONE,pdf.PDFPage.REDACT_TEXT_REMOVE);
+    pageObj.destroy();pageObj=null;
+    const pageDict=d.findPage(page);
+    const current=pageDict.getInheritable('Resources'),host=d.newDictionary(),child=d.newDictionary();
+    if(current.isDictionary())current.forEach((v,k)=>{if(k!=='Font')host.put(k,v);});
+    const prior=current.get('Font');if(prior.isDictionary())prior.forEach((v,k)=>child.put(k,v));
+    let seq=0;while(!child.get('KavFont'+seq).isNull())seq++;
+    const tag='KavFont'+seq;child.put(tag,d.addFont(font));
+    let fallbackTag=null;
+    if(fallbackFont){fallbackTag='KavFont'+(++seq);child.put(fallbackTag,d.addFont(fallbackFont));}
+    host.put('Font',child);pageDict.put('Resources',host);
+    const tone=opts.color?opts.color.map(v=>Number(v.toFixed(4))).join(' ')+' rg':'0 0 0 rg';
+    const num=v=>Number(v.toFixed(4));
+    let cursor=left-pageBox[0],draw='';
+    const placed=runs.map(r=>({...r,x:cursor,...(cursor+=r.width,{})}));
+    // Emit runs right-to-left (logical order) so extraction reads the new
+    // text logically even though the glyphs sit in visual positions.
+    for(const r of [...placed].reverse()){
+      const enc=r.glyphs.map(x=>x.toString(16).padStart(4,'0')).join('');
+      draw+=`/${r.font===font?tag:fallbackTag} ${num(effSize)} Tf 1 0 0 -1 ${num(r.x)} ${num(baseline-pageBox[1])} Tm <${enc}> Tj `;
+    }
+    const contents=pageDict.get('Contents'),array=d.newArray();
+    array.push(d.addStream('q\n',d.newDictionary()));
+    if(contents.isArray())contents.forEach(x=>array.push(x));else array.push(contents);
+    array.push(d.addStream(`\nQ\nq\n1 0 0 -1 0 ${num(pageBox[3]-pageBox[1])} cm\n${tone} BT ${draw}ET\nQ\n`,d.newDictionary()));
+    pageDict.put('Contents',array);
+    const output=consume(d.saveToBuffer({incremental:'no',garbage:2,compress:'yes'}));
+    out=new pdf.PDFDocument(output);
+    if(gate(out)!==n)stop('output');
+    const after=snapshots(out,n),finalLogical=await readLogicalPages(output);
+    if(finalLogical.length!==n)stop('output');
+    const newNorm=norm(newText),oldNorm=oldText===null?null:norm(oldText);
+    for(let i=0;i<n;i++){
+      if(!eq(after[i].b,baselinePages[i].b))stop('output');
+      if(i!==page){if(norm(finalLogical[i])!==norm(logical[i]))stop('outside-change');continue;}
+      // Exact character accounting on the edited page, order-independent:
+      // before - old + new, nothing else gained or lost.
+      const expected=counts(logical[i]);
+      for(const [c,k] of oldCounts)expected.set(c,expected.get(c)-k);
+      for(const [c,k] of counts(newText))expected.set(c,(expected.get(c)??0)+k);
+      const got=counts(finalLogical[i]);
+      if([...expected].some(([c,k])=>(got.get(c)??0)!==k)||[...got].some(([c,k])=>(expected.get(c)??0)!==k))stop('logical-order');
+      if(!norm(finalLogical[i]).includes(newNorm))stop('logical-order');
+      if(oldNorm!==null){
+        const before=occurs(norm(logical[i]),oldNorm);
+        if(before>=1&&occurs(norm(finalLogical[i]),oldNorm)!==before-1+occurs(newNorm,oldNorm))stop('logical-order');
+      }
+    }
+    // Every untouched glyph must still be there, same char/origin/size;
+    // whatever is left over must be exactly the new text.
+    const buckets=new Map();
+    after[page].chars.forEach((c,i)=>{
+      const key=c.c+'|'+Math.floor(c.origin[0])+'|'+Math.floor(c.origin[1]);
+      if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(i);
+    });
+    const used=new Set();
+    for(const c of others){
+      let best=null,bestDist=Infinity;
+      for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
+        for(const i of buckets.get(c.c+'|'+(Math.floor(c.origin[0])+dx)+'|'+(Math.floor(c.origin[1])+dy))??[]){
+          if(used.has(i))continue;
+          const a=after[page].chars[i],dist=Math.hypot(a.origin[0]-c.origin[0],a.origin[1]-c.origin[1]);
+          if(dist<=.6&&Math.abs(a.size-c.size)<=.05&&dist<bestDist){best=i;bestDist=dist;}
+        }
+      }
+      if(best===null)stop('outside-change');
+      used.add(best);
+    }
+    const newChars=after[page].chars.filter((_,i)=>!used.has(i)).sort((a,b)=>a.origin[0]-b.origin[0]);
+    if(norm(newChars.map(c=>c.c).join(''))!==norm(newVisual))stop('output');
+    const newBox=[Math.min(...newChars.map(c=>c.box[0])),Math.min(...newChars.map(c=>c.box[1])),
+                  Math.max(...newChars.map(c=>c.box[2])),Math.max(...newChars.map(c=>c.box[3]))];
+    const anchorOld=rtl?oldBox[2]:oldBox[0],anchorNew=rtl?newBox[2]:newBox[0];
+    if(Math.abs(anchorNew-anchorOld)>1.5)stop('layout');
+    if(Math.abs(median(newChars.map(c=>c.origin[1]))-baseline)>.6)stop('layout');
+    if(Math.abs(median(newChars.map(c=>c.size))-effSize)>.6)stop('layout');
+    const unionBox=[Math.min(oldBox[0],newBox[0])-1,Math.min(oldBox[1],newBox[1])-1,
+                    Math.max(oldBox[2],newBox[2])+1,Math.max(oldBox[3],newBox[3])+1];
+    const changedPixels=verifyPixels(src,out,n,page,unionBox);
+    return {ok:true,output,pages:n,page,box:newBox,oldBox,redactBox,baseline,fontSize:effSize,
+            changedPixels,kind:'geometry',old:oldText,new:newText,shrunk:effSize<size};
+  }catch(e){return {ok:false,reason:e instanceof Refusal?e.message:'unreadable'};}
+  finally{pageObj?.destroy();font?.destroy();fallbackFont?.destroy();out?.destroy();d?.destroy();src?.destroy();}
 }

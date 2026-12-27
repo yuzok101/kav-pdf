@@ -77,6 +77,76 @@
     <button type="button" class="secondary" id="nav-pages">עמודים</button>
   </nav>
 
+  <!-- הצעה → השוואה → אישור: כרטיס אחד קצר מעל המסמך. -->
+  <section id="proposal" class="panel proposal" hidden aria-labelledby="proposal-title">
+    <h2 id="proposal-title" tabindex="-1">בדיקת השינוי</h2>
+    <p id="proposal-hint" class="small">עדיין לא שינינו את טיוטת העבודה.</p>
+    <ol id="plan-list"></ol>
+    <div id="placements"></div>
+    <div id="merge-box" hidden>
+      <label for="merge-files">בחרו עד שני קובצי <bdi>PDF</bdi> נוספים</label>
+      <input type="file" id="merge-files" accept="application/pdf,.pdf" multiple>
+      <p class="small" id="merge-state"></p>
+      <p class="small">אפשר לקבוע סדר ולבחור עמודים מכל מקור. מקור 1 הוא הטיוטה הנוכחית.</p>
+      <label for="merge-range">בחירת עמודים לפי מקור:עמוד (ריק = כל העמודים)</label>
+      <input id="merge-range" dir="ltr" placeholder="1:1, 2:1">
+    </div>
+    <div class="actions" id="proposal-actions">
+      <button type="button" id="prepare">הצגת השינוי</button>
+      <button class="secondary" type="button" id="discard">ביטול</button>
+    </div>
+    <div id="comparison" hidden aria-labelledby="comparison-title">
+      <h3 id="comparison-title" tabindex="-1">כך ייראה המסמך</h3>
+      <div class="actions compare-bar">
+        <label for="compare-page">עמוד</label><select id="compare-page"></select>
+        <span class="actions compare-modes" aria-label="דרך הצגת ההשוואה">
+          <button type="button" class="secondary" id="compare-after" aria-pressed="false">אחרי</button>
+          <button type="button" class="secondary" id="compare-before" aria-pressed="false">לפני</button>
+          <button type="button" class="secondary" id="compare-both" aria-pressed="true">זה לצד זה</button>
+        </span>
+      </div>
+      <div class="compare" id="compare-visual" data-mode="both">
+        <figure><figcaption id="before-caption">לפני השינוי</figcaption><img id="before" alt="" hidden><p id="before-empty" hidden>העמוד אינו קיים בגרסה זו.</p></figure>
+        <figure><figcaption id="after-caption">אחרי השינוי</figcaption><img id="after" alt="" hidden><p id="after-empty" hidden>העמוד אינו קיים בגרסה זו.</p></figure>
+      </div>
+      <p class="small" id="compare-summary" aria-live="polite"></p>
+      <div class="actions">
+        <button type="button" id="commit" disabled>אישור השינוי</button>
+        <button type="button" id="tune" class="secondary">חזרה להצעה</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="desk">
+    <section id="display" class="viewer" aria-labelledby="display-title">
+      <h2 id="display-title" tabindex="-1" class="sr">תצוגת המסמך</h2>
+      <div class="viewer-head">
+        <p class="click-hint">לחצו על מילה או שורה לשינוי</p>
+        <div class="actions zoom-bar">
+          <button class="secondary" type="button" id="source-toggle" aria-pressed="false" disabled>מקור</button>
+          <button class="secondary" type="button" id="zoom-out" aria-label="הקטנת תצוגה">−</button>
+          <output id="zoom-value">100%</output>
+          <button class="secondary" type="button" id="zoom-in" aria-label="הגדלת תצוגה">+</button>
+        </div>
+      </div>
+      <div id="page-region" class="page-nav" aria-labelledby="pages-title">
+        <h2 id="pages-title" tabindex="-1" class="sr">עמודים</h2>
+        <button type="button" class="secondary" id="page-prev">הקודם</button>
+        <ol id="page-list"></ol>
+        <button type="button" class="secondary" id="page-next">הבא</button>
+        <p class="small" id="view-status" aria-live="polite"></p>
+      </div>
+      <div class="paper-canvas" tabindex="0" role="region" aria-label="אזור גלילה של העמוד">
+        <div id="paper-inner"><img id="paper" alt="" hidden><svg id="paper-highlight" aria-hidden="true" hidden></svg></div>
+      </div>
+    </section>
+  </div>
+  <!-- אישור קצר לזרימת לחיצה על מילה/שורה: המסמך אחרי השינוי + סרגל דביק למטה. -->
+  <div id="approve-bar" hidden role="region" aria-label="אישור השינוי">
+    <p id="approve-summary"></p>
+    <button type="button" id="approve-commit" disabled>אישור השינוי</button>
+    <button type="button" id="approve-cancel" class="secondary">ביטול</button>
+  </div>
   <details id="more-work" class="more">
     <summary>עוד אפשרויות</summary>
 
@@ -216,70 +286,6 @@
     </section>
   </details>
 
-  <!-- הצעה → השוואה → אישור: כרטיס אחד קצר מעל המסמך. -->
-  <section id="proposal" class="panel proposal" hidden aria-labelledby="proposal-title">
-    <h2 id="proposal-title" tabindex="-1">בדיקת השינוי</h2>
-    <p id="proposal-hint" class="small">עדיין לא שינינו את טיוטת העבודה.</p>
-    <ol id="plan-list"></ol>
-    <div id="placements"></div>
-    <div id="merge-box" hidden>
-      <label for="merge-files">בחרו עד שני קובצי <bdi>PDF</bdi> נוספים</label>
-      <input type="file" id="merge-files" accept="application/pdf,.pdf" multiple>
-      <p class="small" id="merge-state"></p>
-      <p class="small">אפשר לקבוע סדר ולבחור עמודים מכל מקור. מקור 1 הוא הטיוטה הנוכחית.</p>
-      <label for="merge-range">בחירת עמודים לפי מקור:עמוד (ריק = כל העמודים)</label>
-      <input id="merge-range" dir="ltr" placeholder="1:1, 2:1">
-    </div>
-    <div class="actions" id="proposal-actions">
-      <button type="button" id="prepare">הצגת השינוי</button>
-      <button class="secondary" type="button" id="discard">ביטול</button>
-    </div>
-    <div id="comparison" hidden aria-labelledby="comparison-title">
-      <h3 id="comparison-title" tabindex="-1">כך ייראה המסמך</h3>
-      <div class="actions compare-bar">
-        <label for="compare-page">עמוד</label><select id="compare-page"></select>
-        <span class="actions compare-modes" aria-label="דרך הצגת ההשוואה">
-          <button type="button" class="secondary" id="compare-after" aria-pressed="false">אחרי</button>
-          <button type="button" class="secondary" id="compare-before" aria-pressed="false">לפני</button>
-          <button type="button" class="secondary" id="compare-both" aria-pressed="true">זה לצד זה</button>
-        </span>
-      </div>
-      <div class="compare" id="compare-visual" data-mode="both">
-        <figure><figcaption id="before-caption">לפני השינוי</figcaption><img id="before" alt="" hidden><p id="before-empty" hidden>העמוד אינו קיים בגרסה זו.</p></figure>
-        <figure><figcaption id="after-caption">אחרי השינוי</figcaption><img id="after" alt="" hidden><p id="after-empty" hidden>העמוד אינו קיים בגרסה זו.</p></figure>
-      </div>
-      <p class="small" id="compare-summary" aria-live="polite"></p>
-      <div class="actions">
-        <button type="button" id="commit" disabled>אישור השינוי</button>
-        <button type="button" id="tune" class="secondary">חזרה להצעה</button>
-      </div>
-    </div>
-  </section>
-
-  <div class="desk">
-    <section id="display" class="viewer" aria-labelledby="display-title">
-      <h2 id="display-title" tabindex="-1" class="sr">תצוגת המסמך</h2>
-      <div class="viewer-head">
-        <p class="click-hint">לחצו על מילה או שורה כדי לשנות אותה</p>
-        <div class="actions zoom-bar">
-          <button class="secondary" type="button" id="source-toggle" aria-pressed="false" disabled>מקור</button>
-          <button class="secondary" type="button" id="zoom-out" aria-label="הקטנת תצוגה">−</button>
-          <output id="zoom-value">100%</output>
-          <button class="secondary" type="button" id="zoom-in" aria-label="הגדלת תצוגה">+</button>
-        </div>
-      </div>
-      <div id="page-region" class="page-nav" aria-labelledby="pages-title">
-        <h2 id="pages-title" tabindex="-1" class="sr">עמודים</h2>
-        <button type="button" class="secondary" id="page-prev">הקודם</button>
-        <ol id="page-list"></ol>
-        <button type="button" class="secondary" id="page-next">הבא</button>
-        <p class="small" id="view-status" aria-live="polite"></p>
-      </div>
-      <div class="paper-canvas" tabindex="0" role="region" aria-label="אזור גלילה של העמוד">
-        <div id="paper-inner"><img id="paper" alt="" hidden><svg id="paper-highlight" aria-hidden="true" hidden></svg></div>
-      </div>
-    </section>
-  </div>
 </section>
 </main>
 <footer>אין חשבון ואין העלאת קבצים. סריקות אינן הופכות לטקסט שניתן לערוך. <a href="./source.html">קוד מקור ורישיונות</a></footer>

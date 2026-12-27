@@ -7,6 +7,57 @@ import { draftStatus,loadDraft,saveDraft,removeDraft,fingerprint } from './devic
 import { knownXmp } from './xmp-report.mjs';
 import { setupPad } from './draw-pad.mjs';
 import { FONTS, fontBytes, latinCompanion } from './fonts.mjs';
+import bidiFactory from 'bidi-js';
+const bidi=bidiFactory();
+// Lines extracted from a PDF may arrive in visual (reversed) order and with
+// word spaces missing. These helpers fix the *display* only: reordering a
+// visual-order Hebrew string with the bidi algorithm yields logical order
+// and keeps numbers intact; the original strings are what the worker sees.
+const reorderVisual=t=>bidi.getReorderedString(t,bidi.getEmbeddingLevels(t,'rtl'));
+const HEB=/[\u05d0-\u05ea]/u, FINAL_HEB='ךםןףץ';
+function looksVisual(t){ // final letters start words only in visual order
+ let start=0,end=0;
+ for(const w of t.split(/\s+/u)){const letters=[...w].filter(c=>HEB.test(c));if(!letters.length)continue;
+  if(FINAL_HEB.includes(letters[0]))start++;if(FINAL_HEB.includes(letters.at(-1)))end++;}
+ return start>0&&start>end;
+}
+function commonEnds(a,b){const x=a.replace(/\s+/gu,''),y=b.replace(/\s+/gu,'');const len=Math.min(x.length,y.length);let p=0,q=0;
+ while(p<len&&x[p]===y[p])p++;while(q<len-p&&x[x.length-1-q]===y[y.length-1-q])q++;return p+q;}
+function repairSpaces(t){
+ return t
+  .replace(/([ךםןףץ])(?=[\u05d0-\u05ea])/gu,'$1 ') // a final letter ends a word: glued next word
+  .replace(/([\u05d0-\u05ea])(?=[0-9])/gu,'$1 ')
+  .replace(/([0-9])(?=[\u05d0-\u05ea])/gu,'$1 ')
+  .replace(/([\u05d0-\u05ea])(?=[A-Za-z])/gu,'$1 ')
+  .replace(/([A-Za-z])(?=[\u05d0-\u05ea])/gu,'$1 ')
+  .replace(/([,;:!?])(?=[\u05d0-\u05eaA-Za-z])/gu,'$1 ')
+  .replace(/\s+/gu,' ').trim();
+}
+function displayText(t,counterpart){
+ if(typeof t!=='string'||!HEB.test(t))return t;
+ let out=t;const flipped=reorderVisual(t);
+ if(looksVisual(t)&&!looksVisual(flipped))out=flipped;
+ else if(counterpart&&commonEnds(flipped,counterpart)>commonEnds(t,counterpart)+1)out=flipped;
+ return repairSpaces(out);
+}
+function diffParts(old,next){ // display strings -> [before, changed, after] each side
+ const a=Array.from(old),b=Array.from(next),len=Math.min(a.length,b.length);let start=0,end=0;
+ while(start<len&&a[start]===b[start])start++;
+ while(end<len-start&&a[a.length-1-end]===b[b.length-1-end])end++;
+ // Widen the mark to whole words: "150 <- 175", not "50 <- 75".
+ while(start>0&&a[start-1]!==' '&&b[start-1]!==' ')start--;
+ while(end<a.length-start&&end<b.length-start&&a[a.length-end]!==' '&&b[b.length-end]!==' ')end++;
+ if(start>=a.length-end||start>=b.length-end){start=0;end=0;
+  while(start<len&&a[start]===b[start]&&a[start]!==' ')start++;
+  // one side only deleted/inserted inside a word: mark the whole word
+  let s0=start;while(s0>0&&a[s0-1]!==' '&&b[s0-1]!==' ')s0--;
+  let ea=a.length,eb=b.length;
+  while(ea>s0&&a[ea-1]!==' ')ea--;while(eb>s0&&b[eb-1]!==' ')eb--;
+  return {old:[a.slice(0,s0).join(''),a.slice(s0,ea).join(''),a.slice(ea).join('')],
+          next:[b.slice(0,s0).join(''),b.slice(s0,eb).join(''),b.slice(eb).join('')]};}
+ return {old:[a.slice(0,start).join(''),a.slice(start,a.length-end).join(''),end?a.slice(-end).join(''):''],
+         next:[b.slice(0,start).join(''),b.slice(start,b.length-end).join(''),end?b.slice(-end).join(''):'']};
+}
 const $=id=>document.getElementById(id), q=(s,r=document)=>[...r.querySelectorAll(s)];
 const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
 const bin=s=>Uint8Array.from(atob(s.split(',')[1]),c=>c.charCodeAt(0));
@@ -24,7 +75,7 @@ const HISTORY_BYTES=12*1024*1024,HISTORY_STEPS=4;let back=[],forward=[],historyL
 const urls=new Map();let lastDownload=null;
 const txKind=k=>k==='add-text'||k==='stamp';
 const visibleId=document.documentElement;visibleId.dataset.editorPhase=advanced?'1.1':'1.0';
-$('phase-label').textContent=advanced?'תצוגת בדיקה 1.1':'תצוגת בדיקה 1.0';
+$('phase-label').textContent='';
 if(!advanced){$('retention-note').textContent='הטיוטה נשארת בלשונית בלבד. רענון או סגירה יסירו אותה.';for(const id of ['device-draft','entry-report','search-panel','outline-panel','document-tools','page-cw','page-ccw'])$(id).classList.add('phase-unavailable');for(const o of [...$('kind').options])if(!allowedKind(o.value))o.remove();}
 
 function notice(s,error=false){$('notice').textContent=s;$('notice').classList.toggle('error',error);}
@@ -80,10 +131,10 @@ async function findInDoc(mode){
  $('search-nav').hidden=false;$('search-prev').disabled=true;$('search-next').disabled=false;
  const container=$('search-results');let editable=0;
  for(const [i,row] of res.matches.entries()){
-  const li=node('li',undefined,'search-item'),title=node('strong',`עמוד ${row.page+1}`),quote=node('bdi',row.text,'literal');
+  const li=node('li',undefined,'search-item'),title=node('strong',`עמוד ${row.page+1}`),quote=node('bdi',displayText(row.text),'literal');
   const actions=node('div',undefined,'actions'), go=node('button','הצגת עמוד','secondary');go.type='button';go.setAttribute('aria-label',`הצגת עמוד ${row.page+1} לחיפוש`);go.onclick=()=>navSearch(i);actions.append(go);
   li.append(title,quote,actions);
-  if(row.box){editable++;const label=node('label','בחירת השורה להצעת החלפה');const check=node('input');check.type='checkbox';check.setAttribute('aria-label',`בחירת שורה בעמוד ${row.page+1}: ${row.text}`);label.prepend(check);actions.append(label);
+  if(row.box){editable++;const label=node('label','בחירת השורה להצעת החלפה');const check=node('input');check.type='checkbox';check.setAttribute('aria-label',`בחירת שורה בעמוד ${row.page+1}: ${displayText(row.text)}`);label.prepend(check);actions.append(label);
    check.onchange=()=>{const selected=searchState?.selected;if(!selected)return;
     if(check.checked&&selected.size<4)selected.add(i);else if(check.checked){check.checked=false;$('search-status').textContent='אפשר לסמן עד ארבע שורות בהצעה אחת.';}else selected.delete(i);
     if(proposal?.origin==='search-plan'||phase==='resolve')changedInput();
@@ -203,7 +254,7 @@ async function refreshDeviceDraft(){
 }
 function showDocumentUI(){
  $('opening').hidden=true;entryEpoch++;$('entry-report').hidden=true;$('device-draft').hidden=true;$('entry-inventory').replaceChildren();$('work').hidden=false;document.querySelector('.mobile-nav').hidden=false;
- $('file-label').textContent=doc.name;mobile('display',false);refresh();
+ $('file-label').textContent=doc.name;$('doc-title').title=doc.name;document.body.classList.add('doc-open');mobile('display',false);refresh();
 }
 function checkedDraftShape(r,nb,nw){
  if(!Array.isArray(r.ids)||r.ids.length!==nw)return false;
@@ -315,14 +366,14 @@ function mobile(mode,focus=true){
 function compareMode(mode){$('compare-visual').dataset.mode=mode;for(const m of ['both','before','after'])$('compare-'+m).setAttribute('aria-pressed',String(m===mode));}
 function cleanProposal(){
  for(const [key,url] of urls)if(key instanceof Element&&$('placements').contains(key)){URL.revokeObjectURL(url);urls.delete(key);}
- compareMode('both');proposal=null;pending=null;comparisonEpoch++;mergeFiles=[];$('proposal').hidden=true;$('comparison').hidden=true;$('compare-page').replaceChildren();$('before-empty').hidden=true;$('after-empty').hidden=true;$('placements').replaceChildren();$('merge-files').value='';$('merge-range').value='';$('merge-state').textContent='';$('merge-box').hidden=true;picture('before',null);picture('after',null);$('commit').disabled=true;statusUI();
+ compareMode('both');proposal=null;pending=null;$('approve-bar').hidden=true;$('approve-commit').disabled=true;document.body.classList.remove('approving');comparisonEpoch++;mergeFiles=[];$('proposal').hidden=true;$('comparison').hidden=true;$('compare-page').replaceChildren();$('before-empty').hidden=true;$('after-empty').hidden=true;$('placements').replaceChildren();$('merge-files').value='';$('merge-range').value='';$('merge-state').textContent='';$('merge-box').hidden=true;picture('before',null);picture('after',null);$('commit').disabled=true;statusUI();
 }
 function clarify(text,error=true){
  $('question').textContent=text;$('clarification').hidden=false;notice(text,error);$('clarify-title').focus();
 }
 function clearDoc(){
  generation++;viewEpoch++;resetSearch(true);cleanProposal();doc=base=null;lastDownload=null;back=[];forward=[];historyLimit=false;documentId=deviceVersion=savedDoc=null;selection=0;zoom=100;$('paper-inner').className='';$('zoom-value').textContent='100%';showSource=false;dirtyDownloaded=false;
- clearTools();$('document-tools').open=false;$('outline-panel').open=false;$('more-work').open=false;$('more-opening').open=false;$('work').hidden=true;$('opening').hidden=false;$('entry-report').hidden=false;$('device-draft').hidden=false;$('file').value='';$('instruction').value='';$('old').value='';$('replacement').value='';$('new-text').value='';$('download-name').value='מסמך ערוך';$('file-label').textContent='';$('doc-summary').textContent='';$('page-list').replaceChildren();$('manual-page').replaceChildren();$('change-list').replaceChildren();$('clarification').hidden=true;$('question').textContent='';picture('paper',null);statusUI();
+ clearTools();$('document-tools').open=false;$('outline-panel').open=false;$('more-work').open=false;$('more-opening').open=false;$('work').hidden=true;$('opening').hidden=false;$('entry-report').hidden=false;$('device-draft').hidden=false;$('file').value='';document.body.classList.remove('doc-open');$('instruction').value='';$('old').value='';$('replacement').value='';$('new-text').value='';$('download-name').value='מסמך ערוך';$('file-label').textContent='';$('doc-summary').textContent='';$('page-list').replaceChildren();$('manual-page').replaceChildren();$('change-list').replaceChildren();$('clarification').hidden=true;$('question').textContent='';picture('paper',null);statusUI();
 }
 async function openFile(f){
  if(!f||!ready||phase||doc)return;
@@ -351,7 +402,7 @@ function refresh(){
    q('#page-list button').forEach((k,j)=>{if(i===j)k.setAttribute('aria-current','true');else k.removeAttribute('aria-current');}); $('manual-page').value=i;showPage();if(matchMedia('(max-width: 770px)').matches)mobile('display');});
   li.append(b);$('page-list').append(li);const opt=node('option',labelIndex(i));opt.value=String(i);$('manual-page').append(opt);
  });$('manual-page').value=selection;
- $('source-toggle').disabled=doc===base;
+ $('page-region').hidden=n<=1;$('source-toggle').disabled=doc===base;
  $('change-list').replaceChildren(...doc.journal.flatMap(entry=>entry.map(x=>changeLine(x))));
  statusUI();
 }
@@ -367,23 +418,22 @@ async function showPage(){
  else $('view-status').textContent=messages[r.reason]??messages.render;
 }
 function changeLine(x){
- const li=node('li');li.append(node('strong',`${kinds[x.kind]}${Number.isInteger(x.page)?` · עמוד ${x.page+1}`:Number.isInteger(x.id)?` · עמוד ${x.id+1}`:''}`));
+ const li=node('li',undefined,'change-line');li.append(node('strong',`${kinds[x.kind]}${Number.isInteger(x.page)?` · עמוד ${x.page+1}`:Number.isInteger(x.id)?` · עמוד ${x.id+1}`:''}`));
  if(x.normalized)li.append(node('span',' · נמצאה התאמה לפי רווחים או צורת המירכאות. בדקו את הנוסח המדויק.','small'));
  if(x.kind==='rotate')li.append(node('span',` · 90 מעלות ${x.turn===90?'ימינה':'שמאלה'}`));
  if(x.title)li.append(node('span',' · הכותרת זוהתה לפי מיקום וגודל בראש העמוד.','small'));
  if(x.old!==undefined){
-  const old=Array.from(x.old), next=Array.from(x.replacement??x.next), len=Math.min(old.length,next.length);
-  let start=0,end=0;while(start<len&&old[start]===next[start])start++;
-  while(end<len-start&&old[old.length-1-end]===next[next.length-1-end])end++;
-  const line=(caption,chars)=>{const row=node('div',caption), inline=node('bdi',undefined,'literal');
-   const changed=chars.slice(start,chars.length-end).join('');
-   inline.append(chars.slice(0,start).join(''));if(changed)inline.append(node('mark',changed,'changed-part'));
-   if(end)inline.append(chars.slice(-end).join(''));row.append(inline);return row;};
-  li.append(line('לפני: ',old),line('אחרי: ',next));
-  const removed=old.slice(start,old.length-end).join(''),added=next.slice(start,next.length-end).join('');
-  if(removed||added){const row=node('div','החלק ששונה: ','small');row.append(node('bdi',removed||'(ריק)'),' ← ',node('bdi',added||'(ריק)'));li.append(row);}
+  // One short row: old (changed part marked) <- new (changed part marked),
+  // both in logical order for display even if the PDF line was visual/glued.
+  const rawNext=x.replacement??x.next;
+  const parts=diffParts(displayText(x.old,rawNext),displayText(rawNext));
+  const side=([before,changed,after])=>{const inline=node('bdi',undefined,'literal');inline.dir='auto';
+   inline.append(before);if(changed)inline.append(node('mark',changed,'changed-part'));inline.append(after);return inline;};
+  const row=node('div',undefined,'change-row');
+  row.append(side(parts.old),node('span',' ← ','change-arrow'),side(parts.next));
+  li.append(row);
  }
- if(x.text!==undefined){const line=node('div');line.append(node('bdi',x.text,'literal'));li.append(line);}
+ if(x.text!==undefined){const line=node('div');const inline=node('bdi',displayText(x.text),'literal');inline.dir='auto';line.append(inline);li.append(line);}
  if(Array.isArray(x.order)&&x.order.every(Number.isInteger))li.append(node('div',`סדר לפי הטיוטה שממנה התחלתם: ${x.order.map(i=>i+1).join(', ')}`,'small'));
  return li;
 }
@@ -495,10 +545,14 @@ async function setPlan(steps,origin="interpret"){
  cleanProposal();$('clarification').hidden=true;
  const stamp=generation;phase='resolve';statusUI();notice('בודק לאיזה יעד ההוראה מתייחסת…');
  const r=await query('resolve',{bytes:doc.bytes,steps});phase=null;statusUI();if(stamp!==generation)return;
- if(!r.ok){clarify(`${Number.isInteger(r.count)?`נמצאו ${r.count} מופעים. `:''}${messages[r.reason]??messages.output}`);return;}
+ if(!r.ok){const msg=`${Number.isInteger(r.count)?`נמצאו ${r.count} מופעים. `:''}${messages[r.reason]??messages.output}`;
+  if(origin==='word-edit'){notice(msg,true);return;}clarify(msg);return;}
  proposal={stamp,steps:r.steps,fields:[],origin};$('plan-list').replaceChildren(...r.steps.map(changeLine));
  for(const [i,s] of r.steps.entries())if(overlay.has(s.kind))proposal.fields[i]=placement(s,i);
  $('merge-box').hidden=!r.steps.some(s=>s.kind==='merge');$('prepare').disabled=false;$('discard').disabled=false;
+ if(origin==='word-edit'){ // click-a-word flow: no card, prepare() shows the changed document + short approve bar
+  $('proposal').hidden=true;statusUI();notice('מכין את השינוי…');return;
+ }
  $('proposal-actions').hidden=false;$('proposal').hidden=false;$('placements').hidden=false;statusUI();
  notice('נמצאה תוכנית לבדיקה. ה־PDF עדיין לא השתנה.');$('proposal-title').focus();
 }
@@ -522,7 +576,7 @@ async function mergePick(){
  }catch{$('merge-state').textContent=messages.unreadable;}finally{phase=null;statusUI();}
 }
 async function prepare(){
- const request=proposal;if(!request||phase||!ready||request.stamp!==generation)return;
+ const request=proposal,quick=request?.origin==='word-edit';if(!request||phase||!ready||request.stamp!==generation)return;
  phase='edit';statusUI();$('prepare').disabled=true;$('discard').disabled=true;
  notice('בודק את כל הפעולות יחד. אם אחת נכשלת, הטיוטה לא משתנה.');
  try{
@@ -541,10 +595,10 @@ async function prepare(){
   if(proposal!==request||phase!=='edit')return;
   const r=await query('edit',{bytes:doc.bytes,steps,extra:mergeFiles.map(x=>x.bytes)},22000);
   if(proposal!==request||request.stamp!==generation)return;
-  if(!r.ok){const at=steps[r.index]?.page;notice(`${Number.isInteger(at)?`לא ניתן היה להשלים פעולה בעמוד ${at+1}. `:''}לא בוצעו שינויים. ${messages[r.reason]??messages.output}`,true);return;}
+  if(!r.ok){const at=steps[r.index]?.page;if(quick)cleanProposal();notice(`${Number.isInteger(at)?`לא ניתן היה להשלים פעולה בעמוד ${at+1}. `:''}לא בוצעו שינויים. ${messages[r.reason]??messages.output}`,true);return;}
   const uid=++serial;
   const ids=r.order.map((n,i)=>Number.isInteger(n)?doc.ids[n]:typeof n==='object'?{key:`${uid}:new:${i}`,name:n.kind==='blank'?'עמוד ריק חדש':`עותק של ${doc.ids[n.origin].name}`}:{key:`${uid}:${n}`,name:`מקור ${Number(n.slice(1).split(':')[0])+1} · עמוד ${Number(n.split(':')[1])+1}`});
-  pending={name:doc.name,stateId:uid,bytes:r.output,pages:r.pages,ids,journal:[...doc.journal,r.changes],stamp:request.stamp,review:request.origin==='search-plan'?new Set(steps.map(s=>doc.ids[s.page].key)):new Set(),shown:new Set()};
+  pending={name:doc.name,stateId:uid,bytes:r.output,pages:r.pages,ids,journal:[...doc.journal,r.changes],stamp:request.stamp,origin:request.origin,review:request.origin==='search-plan'?new Set(steps.map(s=>doc.ids[s.page].key)):new Set(),shown:new Set()};
   $('proposal-actions').hidden=true;$('placements').hidden=true;$('merge-box').hidden=true;$('comparison').hidden=false;
   const select=$('compare-page');select.replaceChildren();
   const omitted=doc.ids.filter(x=>!ids.some(y=>y.key===x.key));
@@ -552,8 +606,26 @@ async function prepare(){
    const a=node('option',i<ids.length?`עמוד ${i+1} בתוצאה · ${x.name}`:`הושמט: ${x.name}`);a.value=x.key;select.append(a);
   }
   select.value=(steps.some(s=>s.kind==='omit')&&omitted.length?omitted[0]:ids[r.focus]).key;
+  if(quick){
+   // Show the document after the change right away, with a short sticky
+   // approve/cancel bar. compare() still runs (hidden) so approval is only
+   // enabled once both pages rendered from the checked copy.
+   $('proposal').hidden=true;$('comparison').hidden=true;
+   if(Number.isInteger(r.focus)&&r.focus!==selection){selection=r.focus;
+    q('#page-list button').forEach((k,j)=>{if(j===selection)k.setAttribute('aria-current','true');else k.removeAttribute('aria-current');});$('manual-page').value=selection;}
+   picture('paper',r.png,'המסמך אחרי השינוי, לפני אישור');
+   if(wordTarget&&wordTarget.page===selection)markSelection(wordTarget.mode==='line'?wordTarget.lineBox:wordTarget.box);
+   $('view-status').textContent=`עמוד ${selection+1} · אחרי השינוי, לפני אישור`;
+   await compare(select.value,r.png,r.focus);
+   if(proposal!==request||!pending)return;
+   if($('commit').disabled){cleanProposal();showPage();return;} // compare() left the error notice
+   showApproveBar(request);
+   notice('כך נראה המסמך אחרי השינוי. אשרו או בטלו בסרגל למטה.');
+   $('approve-commit').focus({preventScroll:true});
+   return;
+  }
   $('comparison-title').focus();await compare(select.value,r.png,r.focus);
- }catch(e){notice(`לא בוצעו שינויים. ${messages[e.message]??messages.output}`,true);}
+ }catch(e){if(quick)cleanProposal();notice(`לא בוצעו שינויים. ${messages[e.message]??messages.output}`,true);}
  finally{phase=null;$('discard').disabled=false;statusUI();}
 }
 async function compare(key,firstPng=null,focus=-1){
@@ -581,15 +653,27 @@ function activity(candidate){
  if(batch.length!==1)return 'הוראה עם כמה פעולות';
  return `${kinds[first.kind]??'שינוי'}${Number.isInteger(first.id)?` בעמוד ${first.id+1}`:''}`;
 }
+function showApproveBar(request){
+ const step=request.steps[0];let summary='';
+ if(step?.old!==undefined){const rawNext=step.replacement??step.next;
+  const parts=diffParts(displayText(step.old,rawNext),displayText(rawNext));
+  const clip=t=>t.length>28?t.slice(0,28)+'…':t;
+  summary=`${clip(parts.old[1]||displayText(step.old,rawNext))} ← ${clip(parts.next[1]||displayText(rawNext))}`;
+ }else summary=kinds[step?.kind]??'שינוי';
+ $('approve-summary').textContent=summary;$('approve-summary').title=summary;
+ $('approve-bar').hidden=false;$('approve-commit').disabled=$('commit').disabled;
+ document.body.classList.add('approving');
+}
 function commit(){
  if(!pending||$('commit').disabled||pending.stamp!==generation||phase)return;
  if(historyBytes([base,doc,pending])>HISTORY_BYTES){notice('הפעולה גדולה מכדי לאפשר ביטול, ולכן לא בוצעה.',true);return;}
- lastDownload=null;const candidate=pending,branch=forward.length>0;
+ lastDownload=null;const candidate=pending,branch=forward.length>0,quick=candidate.origin==='word-edit';
  back.push({snapshot:doc,action:activity(candidate),key:doc.ids[selection]?.key});forward=[];
  while(back.length>HISTORY_STEPS||historyBytes([base,candidate,...back.map(x=>x.snapshot)])>HISTORY_BYTES){back.shift();historyLimit=true;}
  doc=candidate;generation++;showSource=false;cleanProposal();refresh();showPage();
- notice(`השינוי אושר. אפשר לבטל אותו או להוריד עותק שנבדק.${branch?' פעולה חדשה בוצעה; אי אפשר עוד לחדש את מה שבוטל.':''}`);
- $('download').focus();
+ notice(quick?`השינוי אושר. אפשר להוריד את העותק מהסרגל למעלה, או לבטל.${branch?' פעולה חדשה בוצעה; אי אפשר עוד לחדש את מה שבוטל.':''}`
+  :`השינוי אושר. אפשר לבטל אותו או להוריד עותק שנבדק.${branch?' פעולה חדשה בוצעה; אי אפשר עוד לחדש את מה שבוטל.':''}`);
+ if(quick)$('display-title').focus({preventScroll:true});else $('download').focus();
 }
 function history(which){
  const from=which==='undo'?back:forward,to=which==='undo'?forward:back;
@@ -677,7 +761,9 @@ $('merge-files').onchange=mergePick;
 $('prepare').onclick=prepare;$('discard').onclick=()=>{if(phase)return;const origin=proposal?.origin;cleanProposal();notice('ההצעה בוטלה. הטיוטה הקודמת לא השתנתה.');const trigger=origin?$(origin):null;if(trigger&&!trigger.disabled&&trigger.getClientRects().length)trigger.focus();else $('display-title').focus();};
 $('compare-page').onchange=e=>compare(e.target.value);
 $('tune').onclick=()=>{pending=null;comparisonEpoch++;$('commit').disabled=true;$('comparison').hidden=true;$('placements').hidden=false;$('proposal-actions').hidden=false;$('merge-box').hidden=!proposal?.steps.some(s=>s.kind==='merge');picture('before',null);picture('after',null);notice('חזרתם להצעה. יש ליצור תצוגה מעודכנת ולאשר מחדש.');$('proposal-title').focus();};
-$('commit').onclick=commit;$('undo').onclick=()=>history('undo');$('redo').onclick=()=>history('redo');
+$('commit').onclick=commit;
+$('approve-commit').onclick=()=>commit();
+$('approve-cancel').onclick=()=>{if(phase)return;cleanProposal();showPage();notice('השינוי בוטל. המסמך לא השתנה.');$('display-title').focus({preventScroll:true});};$('undo').onclick=()=>history('undo');$('redo').onclick=()=>history('redo');
 $('page-up').onclick=()=>directPage('reorder',-1);$('page-down').onclick=()=>directPage('reorder',1);
 $('page-omit').onclick=()=>directPage('omit');$('page-cw').onclick=()=>directPage('rotate',90);$('page-ccw').onclick=()=>directPage('rotate',-90);
 $('download').onclick=()=>{
@@ -739,10 +825,11 @@ function wordMode(mode){
  $('word-text').focus();$('word-text').select();
 }
 async function openWordEdit(hit,mode='word'){
-  const matched=logicalWordAndLine(hit);
+  if(proposal){notice('אשרו או בטלו את השינוי הנוכחי קודם.');return;}
+  const matched=hit.logicalWord?{word:hit.logicalWord,line:hit.logicalLine??hit.logicalWord}:logicalWordAndLine(hit);
   if(!matched){notice('לא הצלחנו לזהות את המילה בוודאות, אז לא ניחשנו. אפשר לכתוב הוראה בעברית ב״עוד אפשרויות״ או לבחור שורה מהרשימה.',true);return;}
-  wordTarget={...matched,page:selection,size:hit.size,box:hit.box,lineBox:hit.lineBox,mode};
-  $('word-line').textContent=`בשורה: ${matched.line}`;
+  wordTarget={...matched,page:selection,size:hit.size,baseline:hit.baseline,box:hit.box,lineBox:hit.lineBox,mode};
+  $('word-line').textContent=`בשורה: ${displayText(matched.line)}`;
   $('word-font').value='original';
   $('word-size').value='';
   $('word-size').placeholder=`כמו המקור (${Math.round(hit.size*10)/10})`;
@@ -752,6 +839,7 @@ async function openWordEdit(hit,mode='word'){
 $('word-line-btn').onclick=()=>wordMode('line');
 $('word-word-btn').onclick=()=>wordMode('word');
 $('paper-inner').addEventListener('click',async e=>{
+  if(proposal){notice('אשרו או בטלו את השינוי הנוכחי קודם.');return;}
   if(!doc||phase||showSource||$('paper').hidden)return;
   const rect=$('paper').getBoundingClientRect();if(!rect.width)return;
   const p=doc.pages[selection];
@@ -769,8 +857,8 @@ $('word-form').addEventListener('submit',async e=>{
   const next=$('word-text').value.trim();
   const current=wordTarget.mode==='line'?wordTarget.line:wordTarget.word;
   if(!next||next===current){$('word-dialog').close();markSelection(null);return;}
-  const replacement=wordTarget.mode==='line'?next:wordTarget.line.replace(wordTarget.word,next);
-  const step={kind:'replace',page:wordTarget.page,old:wordTarget.line,replacement};
+  const step={kind:'replace',page:wordTarget.page,old:current,replacement:next,
+    geometry:{box:wordTarget.mode==='line'?wordTarget.lineBox:wordTarget.box,baseline:wordTarget.baseline,size:wordTarget.size,mode:wordTarget.mode}};
   const fontId=$('word-font').value;
   if(fontId&&fontId!=='original'){
     step.fontId=fontId;
@@ -792,7 +880,7 @@ async function refreshLineList(){
   const r=await query('lines',{bytes:doc.bytes,index},12000);
   if(stamp!==generation||index!==selection||!r.ok)return;
   for(const line of r.lines){
-    const b=node('button',line.text);b.type='button';
+    const b=node('button',displayText(line.text));b.type='button';
     b.onclick=async()=>{
       const cx=(line.box[0]+line.box[2])/2, cy=(line.box[1]+line.box[3])/2;
       const hit=await query('word',{bytes:doc.bytes,index,x:cx,y:cy},12000);

@@ -4,7 +4,7 @@ import * as pdf from 'mupdf';
 import { getDocument,GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import fontRaw from './edit-font.ttf?inline';
-import { gate, LIMITS, Refusal, stop, render, replaceLine, replaceLineStyled, locateFullLine, wordAt, pageLines } from './engine.mjs';
+import { gate, LIMITS, Refusal, stop, render, replaceLine, replaceLineStyled, replaceAtGeometry, locateFullLine, wordAt, pageLines, visual } from './engine.mjs';
 import { fontBytes, closestFont, latinCompanion } from './fonts.mjs';
 import { inventory,plainText } from './document-info.mjs';
 import { localSearch } from './search-local.mjs';
@@ -86,17 +86,45 @@ async function edit(bytes,steps,extra){
   if(step.page!==null&&index<0)return requestRefusal('page-plan',j);
   let out,sources=[working],finalIds=ids,hit=index;
   if(step.kind==='replace'||step.kind==='title'){
-   const current=await reader(working,true), target=targetFor({...step,page:index<0?null:index},current);
-   if(target.ok===false)return requestRefusal(target.reason,j);
+   const current=await reader(working,true);
+   let target=step.geometry?{...step,page:index}:targetFor({...step,page:index<0?null:index},current);
+   if(target.ok===false){
+     // Whole-line matching failed (fragmented real documents): locate the
+     // line geometrically and rewrite it in place instead of refusing.
+     const normT=t=>t.replace(/\s+/gu,'');
+     const found=[];
+     for(let pi=0;pi<current.length;pi++){if(index>=0&&pi!==index)continue;
+       for(const line of pageLines(working,pi))if(normT(visual(line.text))===normT(step.old))found.push({page:pi,line});}
+     if(found.length!==1)return requestRefusal(target.reason,j);
+     target={...step,page:found[0].page,geometry:{box:found[0].line.box,size:found[0].line.size,mode:'line'}};
+   }
    hit=target.page;
-   if(step.fontId&&step.fontId!=='original'||step.sizeOverride){
+   const geometryEdit=async()=>{
      const chosenId=step.fontId&&step.fontId!=='original'?step.fontId:closestFont('');
      const bytes=step.fontBytes??await fontBytes(chosenId);
-     if(!bytes)return requestRefusal('missing-glyph',j);
-     out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,step.sizeOverride??null,step.fallbackBytes??await fontBytes(latinCompanion(chosenId)));
+     if(!bytes)return {ok:false,reason:'missing-glyph'};
+     return replaceAtGeometry(working,{page:hit,box:target.geometry.box,baseline:target.geometry.baseline,
+       size:target.geometry.size,oldText:target.old,newText:target.replacement,
+       fontBytes:bytes,fallbackBytes:step.fallbackBytes??await fontBytes(latinCompanion(chosenId)),
+       sizeOverride:step.sizeOverride??null},reader);
+   };
+   if(step.fontId&&step.fontId!=='original'||step.sizeOverride){
+     if(target.geometry)out=await geometryEdit();
+     else{
+       const chosenId=step.fontId&&step.fontId!=='original'?step.fontId:closestFont('');
+       const bytes=step.fontBytes??await fontBytes(chosenId);
+       if(!bytes)return requestRefusal('missing-glyph',j);
+       out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,step.sizeOverride??null,step.fallbackBytes??await fontBytes(latinCompanion(chosenId)));
+       if(!out.ok&&['unisolated','not-found'].includes(out.reason)){
+         const normT=t=>t.replace(/\s+/gu,'');
+         const line=pageLines(working,hit).find(l=>normT(visual(l.text))===normT(target.old));
+         if(line){target.geometry={box:line.box,size:line.size,mode:'line'};out=await geometryEdit();}
+       }
+     }
    }else{
      out=await replaceLine(working,target.old,target.replacement,reader,hit);
-     if(!out.ok&&out.reason==='missing-glyph'&&step.approveClosestFont){
+     if(!out.ok&&target.geometry&&['unisolated','not-found','missing-glyph','width','logical-order','layout','overlap'].includes(out.reason))out=await geometryEdit();
+     else if(!out.ok&&out.reason==='missing-glyph'&&step.approveClosestFont){
        const bytes=await fontBytes(closestFont(out.fontName??''));
        if(bytes)out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,null,await fontBytes(latinCompanion(closestFont(''))));
      }
@@ -197,7 +225,7 @@ self.onmessage=async({data:m})=>{
   else if(m.type==='resolve'){const n=approved(m.bytes),p=await reader(m.bytes,true);if(p.length!==n)stop('output');
    const targets=[];for(const [i,s] of m.steps.entries()){
     if(!allowedKind(s.kind)){result=requestRefusal('request',i);break;}
-    if(s.kind==='replace'||s.kind==='title'){const q=targetFor(s,p);if(q.ok===false){result={...q,index:i};break;}targets.push(q);}else targets.push(s);
+    if(s.geometry){targets.push(s);}else if(s.kind==='replace'||s.kind==='title'){const q=targetFor(s,p);if(q.ok===false){result={...q,index:i};break;}targets.push(q);}else targets.push(s);
    }result??={ok:true,steps:targets};
   }else stop('request');
   self.postMessage({id:m.id,...result},[result.png?.buffer,result.output?.buffer].filter(Boolean));
