@@ -6,7 +6,9 @@
     "build": "vite build --mode core",
     "build:core": "vite build --mode core --outDir dist-core",
     "build:preview": "vite build --mode preview",
-    "test:core": "node test/core-browser.mjs"
+    "test:core": "node test/core-browser.mjs",
+    "test:word-font": "node test/word-font.mjs",
+    "test": "node test/word-font.mjs"
   },
   "dependencies": {
     "bidi-js": "1.1.0",

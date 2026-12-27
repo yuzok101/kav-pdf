@@ -156,7 +156,7 @@ export function targetRuns(doc,p){
   const o=doc.findPage(p), cont=o.get('Contents'), contents=cont.isArray()?Array.from({length:cont.length},(_,i)=>cont.get(i)):[cont];
   const fonts=o.getInheritable('Resources').get('Font'), xobjects=o.getInheritable('Resources').get('XObject');
   const maps=new Map(), runs=[];
-  let font,stack=[],inside=false, renderMode=0, mixed=false;
+  let font,stack=[],inside=false, renderMode=0, mixed=false, fontSize=null, textMatrix=null, fillColor=null;
   let group;
   function codesOf(t,m){
     const x=t.v, n=m.n, out=[];
@@ -182,12 +182,12 @@ export function targetRuns(doc,p){
         if(!inside)stop('structure');inside=false;
         if(group.simple&&group.parts.length>1&&group.matrix===1&&group.parts.every(x=>x.font===group.parts[0].font)) {
           const codes=group.parts.flatMap(x=>x.codes);
-          runs.push({p,obj,s,parts:group.parts,codes,text:codes.map(g=>group.parts[0].font.decode.get(g)).join(''),font:group.parts[0].font,mixed,kind:'split-Tj'});
+          runs.push({p,obj,s,parts:group.parts,codes,text:codes.map(g=>group.parts[0].font.decode.get(g)).join(''),font:group.parts[0].font,mixed,kind:'split-Tj',fontSize,tm:textMatrix,color:fillColor});
         }
       }
       else if(op==='Tf'){
         if(args.length!==2||args[0].type!=='name'||args[1].type!=='number')stop('structure');
-        const key=args[0].v;if(!maps.has(key))maps.set(key,cmap(fonts.get(key)));
+        const key=args[0].v;fontSize=+args[1].v;if(!maps.has(key))maps.set(key,cmap(fonts.get(key)));
         font=maps.get(key);
       } else if(op==='q')stack.push([font,renderMode]);
       else if(op==='Q'){if(!stack.length)stop('structure');[font,renderMode]=stack.pop();}
@@ -198,11 +198,13 @@ export function targetRuns(doc,p){
         if(args.some(x=>x.type==='name'&&['ActualText','OC','Artifact'].includes(x.v)))stop('complex');
         if(args.length===2&&args[1].type==='name') stop('complex');
       }
+      if(op==='Tm'&&args.length===6&&args.every(a=>a.type==='number'))textMatrix={values:args.map(a=>+a.v),start:args[0].start,end:t.end};
+      if((op==='rg'||op==='g'||op==='k')&&args.every(a=>a.type==='number'))fillColor={op,values:args.map(a=>+a.v)};
       if(textOp.has(op)){
         if(!inside)stop('structure');
         if(font&&op==='Tj'&&args.length===1&&args[0].type==='string'&&renderMode===0){
           const t=args[0], codes=codesOf(t,font);
-          if(codes){const part={t,codes,font};runs.push({p,obj,s,parts:[part],codes,text:codes.map(x=>font.decode.get(x)).join(''),font,mixed,kind:'Tj'}); group.parts.push(part);}
+          if(codes){const part={t,codes,font};runs.push({p,obj,s,parts:[part],codes,text:codes.map(x=>font.decode.get(x)).join(''),font,mixed,kind:'Tj',fontSize,tm:textMatrix,color:fillColor}); group.parts.push(part);}
           else group.simple=false;
         }else if(font&&op==='TJ'&&renderMode===0&&args.length>2&&args[0].v==='['&&args.at(-1).v===']'){
           group.simple=false;
@@ -211,7 +213,7 @@ export function targetRuns(doc,p){
             const parts=arr.filter(a=>a.type==='string').map(t=>({t,codes:codesOf(t,font),font}));
             if(parts.length&&parts.every(x=>x.codes)){
               const codes=parts.flatMap(x=>x.codes);
-              runs.push({p,obj,s,parts,codes,text:codes.map(x=>font.decode.get(x)).join(''),font,mixed,kind:'TJ'});
+              runs.push({p,obj,s,parts,codes,text:codes.map(x=>font.decode.get(x)).join(''),font,mixed,kind:'TJ',fontSize,tm:textMatrix,color:fillColor});
             }
           }
         } else group.simple=false;
@@ -327,11 +329,27 @@ export async function replaceLine(input, old, replacement, readLogicalPages, onl
     const origSpan=span(baseline[r.p],oldVisual), {box}=origSpan;
     const glyphs=[...newVisual].map(c=>r.font.encode.get(c));
     if(glyphs.some(x=>x===undefined||x===0))stop('missing-glyph');
-    if(Math.abs(width(r.font,r.codes)-width(r.font,glyphs))>0.001)stop('width');
-    if(r.kind!=='Tj'&&(glyphs.length!==r.codes.length||glyphs.some((v,i)=>Math.abs(width(r.font,[v])-width(r.font,[r.codes[i]]))>.001)))stop('width');
+    // Same original font, size, weight and colour. A different length is
+    // allowed: the anchored edge (right for Hebrew, left otherwise) stays
+    // exactly where it was by shifting the text matrix origin.
+    const oldW=width(r.font,r.codes), newW=width(r.font,glyphs);
+    const rtl=/[\u05d0-\u05ea]/.test(old);
+    let shift=0;
+    if(Math.abs(oldW-newW)>0.001){
+      if(!r.tm||!r.fontSize||Math.abs(r.tm.values[0])!==1||r.tm.values[1]!==0||r.tm.values[2]!==0||Math.abs(r.tm.values[3])!==1)stop('width');
+      shift=rtl?(oldW-newW)/1000*r.fontSize:0;
+      const pageBox=baseline[r.p].b;
+      const newBox=[box[0]+shift-(rtl?0:0),box[1],box[2]+shift+(rtl?0:(newW-oldW)/1000*r.fontSize),box[3]];
+      if(newBox[0]<pageBox[0]+1||newBox[2]>pageBox[2]-1)stop('width');
+    }
     // Keep all explicit origins and existing tight spacing. Each input glyph in
     // a segmented line is replaced only with an equal-advance glyph in its slot.
     let offset=0, end=0, stream='';
+    if(shift&&r.tm&&r.tm.start<r.parts[0].t.start){
+      const v=[...r.tm.values]; v[4]+=shift;
+      stream=r.s.slice(0,r.tm.start)+v.map(x=>Number(x.toFixed(4))).join(' ')+' Tm';
+      end=r.tm.end;
+    }
     for(const part of r.parts){
       const patch=r.kind==='Tj'?glyphs:glyphs.slice(offset,offset+part.codes.length);
       if(!eq(patch,part.codes))stream+=r.s.slice(end,part.t.start)+'<'+patch.map(x=>hex(x,r.font.n*2)).join('')+'>';
@@ -348,17 +366,19 @@ export async function replaceLine(input, old, replacement, readLogicalPages, onl
     for(let i=0;i<n;i++){
       if(!eq(after[i].b,baseline[i].b))stop('output');
       const expected=i===r.p?norm(logical[i]).replace(oldNorm,newNorm):norm(logical[i]);
-      if(norm(finalLogical[i])!==expected||i===r.p&&norm(finalLogical[i]).includes(oldNorm))stop('logical-order');
+      if(norm(finalLogical[i])!==expected||i===r.p&&norm(finalLogical[i]).includes(oldNorm)){console.log('DEBUG logical',JSON.stringify(finalLogical[i]),'expected',expected);stop('logical-order');}
     }
     const newSpan=span(after[r.p],newVisual);
-    if(newSpan.box.some((v,i)=>Math.abs(v-box[i])>.1))stop('layout');
+    const anchorOld=rtl?box[2]:box[0], anchorNew=rtl?newSpan.box[2]:newSpan.box[0];
+    if(Math.abs(anchorNew-anchorOld)>.6||Math.abs(newSpan.box[1]-box[1])>.6||Math.abs(newSpan.box[3]-box[3])>.6)stop('layout');
+    const unionBox=[Math.min(box[0],newSpan.box[0]),Math.min(box[1],newSpan.box[1]),Math.max(box[2],newSpan.box[2]),Math.max(box[3],newSpan.box[3])];
     const others=(page,target)=>JSON.stringify(page.chars.filter(c=>!target.has(c)));
     if(others(baseline[r.p],origSpan.selected)!==others(after[r.p],newSpan.selected))stop('outside-change');
     // Reparse the emitted stream. The original command is replaced, not painted over.
     const written=targetRuns(out,r.p);
     if(written.some(x=>x.text===oldVisual)||!written.some(x=>x.text===newVisual))stop('output');
-    const changedPixels=verifyPixels(src,out,n,r.p,box);
-    return {ok:true,output,pages:n,page:r.p,box,changedPixels,kind:r.kind,font:r.font.font.get('BaseFont').asName(),old,new:replacement};
+    const changedPixels=verifyPixels(src,out,n,r.p,unionBox);
+    return {ok:true,output,pages:n,page:r.p,box:newSpan.box,oldBox:box,changedPixels,kind:r.kind,font:r.font.font.get('BaseFont').asName(),fontSize:r.fontSize,old,new:replacement};
   }catch(e){return {ok:false,reason:e instanceof Refusal?e.message:'unreadable'};}
   finally{out?.destroy();d?.destroy();src?.destroy();}
 }
@@ -366,4 +386,139 @@ export function render(bytes,index){
   const d=new pdf.PDFDocument(bytes);let page,pix;
   try{gate(d);page=d.loadPage(index); const b=page.getBounds(); if(Math.ceil(b[2]-b[0])*Math.ceil(b[3]-b[1])>LIMITS.pixels)stop('limit'); pix=page.toPixmap(pdf.Matrix.scale(1.25,1.25),pdf.ColorSpace.DeviceRGB,false,false); return Uint8Array.from(pix.asPNG());}
   finally{pix?.destroy();page?.destroy();d.destroy();}
+}
+
+// Click-to-edit: locate the word under a point (PDF points, top-left origin
+// as rendered). Returns visual-order text; the caller matches it against the
+// logical line and refuses to guess when the match is not unique.
+export function wordAt(input,pageIndex,x,y){
+  let d;
+  try{
+    d=new pdf.PDFDocument(input);const n=gate(d);
+    if(!Number.isInteger(pageIndex)||pageIndex<0||pageIndex>=n||![x,y].every(Number.isFinite))return null;
+    const s=snapshots(d,n,[pageIndex])[0];
+    for(const {dir,w,chars} of s.lines){
+      if(w!==0||Math.abs(dir[0]-1)>.001||Math.abs(dir[1])>.001)continue;
+      const seq=[...chars].sort((a,b)=>a.origin[0]-b.origin[0]);
+      if(!seq.length)continue;
+      const box=[Math.min(...seq.map(c=>c.box[0])),Math.min(...seq.map(c=>c.box[1])),Math.max(...seq.map(c=>c.box[2])),Math.max(...seq.map(c=>c.box[3]))];
+      if(x<box[0]-2||x>box[2]+2||y<box[1]-3||y>box[3]+3)continue;
+      const size=seq[0].size;
+      const words=[];let cur=[];
+      for(const c of seq){
+        if(c.c===' '||c.c==='\t'){if(cur.length)words.push(cur);cur=[];continue;}
+        if(cur.length&&c.box[0]-cur.at(-1).box[2]>size*.45){words.push(cur);cur=[];}
+        cur.push(c);
+      }
+      if(cur.length)words.push(cur);
+      const hit=words.find(wd=>x>=wd[0].box[0]-2&&x<=wd.at(-1).box[2]+2);
+      if(!hit)return null;
+      const wbox=[Math.min(...hit.map(c=>c.box[0])),Math.min(...hit.map(c=>c.box[1])),Math.max(...hit.map(c=>c.box[2])),Math.max(...hit.map(c=>c.box[3]))];
+      return {word:hit.map(c=>c.c).join(''),box:wbox,size,line:seq.map(c=>c.c).join(''),lineBox:box,baseline:hit[0].origin[1]};
+    }
+    return null;
+  }catch{return null;}finally{d?.destroy();}
+}
+export function pageLines(input,pageIndex){
+  let d;
+  try{
+    d=new pdf.PDFDocument(input);const n=gate(d);
+    if(!Number.isInteger(pageIndex)||pageIndex<0||pageIndex>=n)return [];
+    const s=snapshots(d,n,[pageIndex])[0],out=[];
+    for(const {dir,w,chars} of s.lines){
+      if(w!==0||Math.abs(dir[0]-1)>.001||Math.abs(dir[1])>.001||!chars.length)continue;
+      const seq=[...chars].sort((a,b)=>a.origin[0]-b.origin[0]);
+      const text=seq.map(c=>c.c).join('').trim();if(!text)continue;
+      out.push({text,box:[Math.min(...seq.map(c=>c.box[0])),Math.min(...seq.map(c=>c.box[1])),Math.max(...seq.map(c=>c.box[2])),Math.max(...seq.map(c=>c.box[3]))],size:seq[0].size});
+    }
+    return out.slice(0,200);
+  }catch{return [];}finally{d?.destroy();}
+}
+
+// Replacement with a user-chosen library font and/or size. The original run
+// is removed from the content stream (never painted over) and the new text
+// is drawn at the same baseline and anchored edge, in the original colour
+// when it could be read. Only used when the user explicitly picks a font or
+// size, or the original font has no glyph for the new text (with approval).
+export async function replaceLineStyled(input,old,replacement,readLogicalPages,onlyPage,fontBytes,sizeOverride=null,fallbackBytes=null){
+  let src,d,out,font,fallbackFont;
+  try{
+    if(!(input instanceof Uint8Array)||input.length>LIMITS.bytes||!(fontBytes instanceof Uint8Array))stop('limit');
+    if(view(input.subarray(0,5))!=='%PDF-')stop('not-pdf');
+    if(!SAFE.test(old)||!SAFE.test(replacement)||old.trim()!==old||replacement.trim()!==replacement||norm(old)===norm(replacement))stop('request');
+    src=new pdf.PDFDocument(input);const n=gate(src);
+    const oldNorm=norm(old),newNorm=norm(replacement),baseline=snapshots(src,n);
+    const logical=await readLogicalPages(input);if(logical.length!==n)stop('output');
+    const all=logical.reduce((c,s,i)=>c+(onlyPage===null||onlyPage===i?occurs(norm(s),oldNorm):0),0);
+    if(all>1)stop('ambiguous');
+    d=new pdf.PDFDocument(input);
+    const oldVisual=visual(old),newVisual=visual(replacement),matches=[];
+    for(let i=0;i<n;i++){if(onlyPage!==null&&i!==onlyPage)continue;
+      for(const r of targetRuns(d,i))if(r.text===oldVisual&&r.kind==='Tj'&&r.parts.length===1)matches.push(r);}
+    if(matches.length!==1)stop(matches.length?'ambiguous':all?'unisolated':'not-found');
+    const r=matches[0];if(r.mixed)stop('complex');
+    const origSpan=span(baseline[r.p],oldVisual),{box}=origSpan;
+    const size=sizeOverride??r.fontSize;if(!size||size<6||size>72)stop('request');
+    font=new pdf.Font('KavLibraryFont',fontBytes);
+    if(fallbackBytes)fallbackFont=new pdf.Font('KavLatinFont',fallbackBytes);
+    const segments=[];
+    for(const c of newVisual){
+      let f=font,g=font.encodeCharacter(c);
+      if((g<=0||g>65535)&&fallbackFont){const fg=fallbackFont.encodeCharacter(c);if(fg>0&&fg<=65535){f=fallbackFont;g=fg;}}
+      if(g<=0||g>65535)stop('missing-glyph');
+      const last=segments.at(-1);
+      if(last&&last.font===f)last.glyphs.push(g);else segments.push({font:f,glyphs:[g]});
+    }
+    const w=size*segments.reduce((s,seg)=>s+seg.glyphs.reduce((a,g)=>a+seg.font.advanceGlyph(g),0),0);
+    const rtl=/[\u05d0-\u05ea]/.test(old);
+    const left=rtl?box[2]-w:box[0];
+    const baselineY=[...origSpan.selected][0].origin[1];
+    const pageBox=baseline[r.p].b;
+    if(left<pageBox[0]+1||left+w>pageBox[2]-1)stop('width');
+    // Blank the original run in its own stream.
+    const part=r.parts[0];
+    r.obj.writeStream(raw(r.s.slice(0,part.t.start)+'<>'+r.s.slice(part.t.end)));
+    // Append the new text as a fresh stream with the library font embedded.
+    const page=d.findPage(r.p);
+    const current=page.getInheritable('Resources'),host=d.newDictionary(),child=d.newDictionary();
+    if(current.isDictionary())current.forEach((v,k)=>{if(k!=='Font')host.put(k,v);});
+    const prior=current.get('Font');if(prior.isDictionary())prior.forEach((v,k)=>child.put(k,v));
+    let seq=0;while(!child.get('KavFont'+seq).isNull())seq++;
+    const tag='KavFont'+seq;child.put(tag,d.addFont(font));
+    let fallbackTag=null;
+    if(fallbackFont){fallbackTag='KavFont'+(++seq);child.put(fallbackTag,d.addFont(fallbackFont));}
+    host.put('Font',child);page.put('Resources',host);
+    const tone=r.color?r.color.values.map(v=>Number(v.toFixed(4))).join(' ')+' '+r.color.op:'0 0 0 rg';
+    const contents=page.get('Contents'),array=d.newArray();
+    array.push(d.addStream('q\n',d.newDictionary()));
+    if(contents.isArray())contents.forEach(x=>array.push(x));else array.push(contents);
+    const num=v=>Number(v.toFixed(4));
+    let cursor=left-pageBox[0],draw='';
+    for(const seg of segments){
+      const enc=seg.glyphs.map(x=>x.toString(16).padStart(4,'0')).join('');
+      draw+=`/${seg.font===font?tag:fallbackTag} ${num(size)} Tf 1 0 0 -1 ${num(cursor)} ${num(baselineY-pageBox[1])} Tm <${enc}> Tj `;
+      cursor+=size*seg.glyphs.reduce((a,g)=>a+seg.font.advanceGlyph(g),0);
+    }
+    array.push(d.addStream(`\nQ\nq\n1 0 0 -1 0 ${num(pageBox[3]-pageBox[1])} cm\n${tone} BT ${draw}ET\nQ\n`,d.newDictionary()));
+    page.put('Contents',array);
+    const output=consume(d.saveToBuffer({incremental:'no',garbage:2,compress:'yes'}));
+    out=new pdf.PDFDocument(output);if(gate(out)!==n)stop('output');
+    const after=snapshots(out,n),finalLogical=await readLogicalPages(output);
+    if(finalLogical.length!==n)stop('output');
+    for(let i=0;i<n;i++){
+      // The redrawn line is appended as a new stream, so extraction order
+      // can differ; compare the exact character multiset instead.
+      const expected=i===r.p?norm(logical[i]).replace(oldNorm,newNorm):norm(logical[i]);
+      const sortChars=x=>[...x].sort().join('');
+      if(sortChars(norm(finalLogical[i]))!==sortChars(expected)||i===r.p&&norm(finalLogical[i]).includes(oldNorm))stop('logical-order');
+      if(i===r.p&&!norm(finalLogical[i]).includes(newNorm)&&![...newNorm].every(c=>norm(finalLogical[i]).includes(c)))stop('logical-order');
+    }
+    const newSpan=span(after[r.p],newVisual);
+    const anchorOld=rtl?box[2]:box[0],anchorNew=rtl?newSpan.box[2]:newSpan.box[0];
+    if(Math.abs(anchorNew-anchorOld)>1.5)stop('layout');
+    const unionBox=[Math.min(box[0],newSpan.box[0])-1,Math.min(box[1],newSpan.box[1])-1,Math.max(box[2],newSpan.box[2])+1,Math.max(box[3],newSpan.box[3])+1];
+    const changedPixels=verifyPixels(src,out,n,r.p,unionBox);
+    return {ok:true,output,pages:n,page:r.p,box:newSpan.box,oldBox:box,changedPixels,kind:'styled',font:'library',fontSize:size,old,new:replacement};
+  }catch(e){return {ok:false,reason:e instanceof Refusal?e.message:'unreadable'};}
+  finally{font?.destroy();fallbackFont?.destroy();out?.destroy();d?.destroy();src?.destroy();}
 }

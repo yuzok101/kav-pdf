@@ -6,6 +6,7 @@ import { interpret } from './interpret.mjs';
 import { draftStatus,loadDraft,saveDraft,removeDraft,fingerprint } from './device-draft.mjs';
 import { knownXmp } from './xmp-report.mjs';
 import { setupPad } from './draw-pad.mjs';
+import { FONTS, fontBytes, latinCompanion } from './fonts.mjs';
 const $=id=>document.getElementById(id), q=(s,r=document)=>[...r.querySelectorAll(s)];
 const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
 const bin=s=>Uint8Array.from(atob(s.split(',')[1]),c=>c.charCodeAt(0));
@@ -15,7 +16,7 @@ function nativeShares(){try{return typeof navigator.share==='function'&&navigato
 const supportsShare=nativeShares();
 const kinds={stamp:'חותמת משרדית',restored:'עותק ששוחזר מהאחסון המקומי',replace:'החלפת טקסט',title:'עדכון כותרת','add-text':'הוספת טקסט',image:'הוספת תמונה','drawn-mark':'חתימה מצוירת',rotate:'סיבוב עמוד',blank:'הוספת עמוד ריק',duplicate:'שכפול עמוד',reorder:'שינוי סדר עמודים',omit:'השמטת עמוד',split:'חילוץ עמודים',merge:'מיזוג מסמכים'};
 const overlay=new Set(['image','add-text','drawn-mark','stamp']);
-const messages={protected:'המסמך מוגן. אין אפשרות להזין סיסמה או להוציא עותק ערוך.',signed:'זוהתה חתימה דיגיטלית או הגנת חתימה. עריכה והורדה של עותק ערוך חסומות.',complex:'מבנה המסמך כולל רכיבים שלא ניתן לבדוק בבטחה, למשל טופס, קישורים פעילים או שכבות.',history:'לא הצלחנו לאמת את שלמות הקובץ. אין תצוגה או עותק מתוקן.',unreadable:'לא הצלחנו לפתוח ולאמת את הקובץ. בחרו PDF אחר, או בקשו עותק תקין ממי שיצר אותו.','not-pdf':'הקובץ לא זוהה כ־PDF.','limit':'הקובץ חורג מהמגבלות הבטוחות שנבדקו: עד 4 MB ועד 8 עמודים, בכפוף למידות העמוד.',thumbnail:'במסמך קיימת תצוגה ממוזערת מוטמעת שלא ניתן לוודא שתתאים לעותק. אפשר לצפות במקור, אבל העריכה חסומה.',request:'הפעולה או הטקסט אינם בתבנית נתמכת.',ambiguous:'הטקסט מופיע ביותר מעמוד אחד. הוסיפו להוראה את מספר העמוד.','ambiguous-in-page':'אין יעד יחיד שמאומת בעמוד. ציינו שורה שלמה וייחודית; לא נבחר יעד במקומכם.','exact-target':'לא נמצאה שורה שלמה מתאימה. אם הטקסט סרוק, מצויר או מפוצל, לא תמיד ניתן לשנות אותו.',title:'לא נמצאה כותרת אחת שאפשר לזהות בבטחה. ציינו את מלוא השורה הקיימת והחדשה.',image:'בחרו תמונת PNG או JPEG תקינה עד 2 MB.','image-orientation':'בתמונה יש נתון כיוון שלא נבדק. בחרו תמונה אחרת או יצאו אותה מחדש.',overlap:'ההצמדה חופפת לשורה המקורית. הזיזו את המיקום או בחרו מקום אחר.',placement:'המיקום או הגודל אינם מתאימים לעמוד. התאימו את המיקום או הקטינו במפורש.',width:'הטקסט החדש לא מתאים לרוחב הגופן והמיקום הקיימים. נסו ניסוח קצר או אחר.','missing-glyph':'אין בגופן המקורי מיפוי בטוח לתווים החדשים.',mark:'ציירו קו אחד לפחות. חתימה מצוירת אינה חתימה דיגיטלית.','page-plan':'סדר העמודים או הבחירה אינם חוקיים.','merge-input':'בחרו לפחות קובץ PDF נוסף.','outline-target':'אי אפשר לאמת את יעד הסימנייה אחרי הפעולה, או שהעמוד שלה ייעלם. לא נוצר עותק ששובר את הסימנייה.',
+const messages={protected:'המסמך מוגן. אין אפשרות להזין סיסמה או להוציא עותק ערוך.',signed:'זוהתה חתימה דיגיטלית או הגנת חתימה. עריכה והורדה של עותק ערוך חסומות.',complex:'מבנה המסמך כולל רכיבים שלא ניתן לבדוק בבטחה, למשל טופס, קישורים פעילים או שכבות.',history:'לא הצלחנו לאמת את שלמות הקובץ. אין תצוגה או עותק מתוקן.',unreadable:'לא הצלחנו לפתוח ולאמת את הקובץ. בחרו PDF אחר, או בקשו עותק תקין ממי שיצר אותו.','not-pdf':'הקובץ לא זוהה כ־PDF.','limit':'הקובץ חורג מהמגבלות הבטוחות שנבדקו: עד 4 MB ועד 8 עמודים, בכפוף למידות העמוד.',thumbnail:'במסמך קיימת תצוגה ממוזערת מוטמעת שלא ניתן לוודא שתתאים לעותק. אפשר לצפות במקור, אבל העריכה חסומה.',request:'הפעולה או הטקסט אינם בתבנית נתמכת.',ambiguous:'הטקסט מופיע ביותר מעמוד אחד. הוסיפו להוראה את מספר העמוד.','ambiguous-in-page':'אין יעד יחיד שמאומת בעמוד. ציינו שורה שלמה וייחודית; לא נבחר יעד במקומכם.','exact-target':'לא נמצאה שורה שלמה מתאימה. אם הטקסט סרוק, מצויר או מפוצל, לא תמיד ניתן לשנות אותו.',title:'לא נמצאה כותרת אחת שאפשר לזהות בבטחה. ציינו את מלוא השורה הקיימת והחדשה.',image:'בחרו תמונת PNG או JPEG תקינה עד 2 MB.','image-orientation':'בתמונה יש נתון כיוון שלא נבדק. בחרו תמונה אחרת או יצאו אותה מחדש.',overlap:'ההצמדה חופפת לשורה המקורית. הזיזו את המיקום או בחרו מקום אחר.',placement:'המיקום או הגודל אינם מתאימים לעמוד. התאימו את המיקום או הקטינו במפורש.',width:'הטקסט החדש לא נכנס בעמוד באותו גודל. נסו ניסוח קצר יותר, או בחרו גודל קטן יותר במפורש בעריכת המילה.','missing-glyph':'בגופן המקורי אין את התווים החדשים, אז לא החלפנו בשקט. לחצו על המילה ובחרו פונט מהרשימה, או נסו ניסוח אחר.',mark:'ציירו קו אחד לפחות. חתימה מצוירת אינה חתימה דיגיטלית.','page-plan':'סדר העמודים או הבחירה אינם חוקיים.','merge-input':'בחרו לפחות קובץ PDF נוסף.','outline-target':'אי אפשר לאמת את יעד הסימנייה אחרי הפעולה, או שהעמוד שלה ייעלם. לא נוצר עותק ששובר את הסימנייה.',
  'complex-assembly':'אי אפשר לשמור בבטחה על מבנה המסמך בפעולת העמודים הזו.','outside-change':'בדיקת פלט גילתה שינוי מחוץ לאזור המיועד.','logical-order':'סדר הטקסט בתוצר לא אומת.','unisolated':'לא ניתן לבודד בבטחה את שורת הטקסט.',layout:'המיקום או העיצוב לא נשמרו.','not-found':'לא נמצאה שורה נתמכת באותו יעד.',output:'לא הצלחנו לאמת את העותק שנוצר.',render:'לא הצלחנו לאמת שהשינוי נראה במיקום שנבחר.',structure:'מבנה העמוד אינו נתמך.',cancelled:'הבדיקה הופסקה. הטיוטה הקודמת לא השתנתה.',timeout:'הבדיקה הופסקה בגלל מגבלת זמן. הטיוטה הקודמת לא השתנתה.'};
 let searchState=null,searchEpoch=0,searchHighlight=null,txtEpoch=0,auditEpoch=0,outlineEpoch=0,txtSnapshot=null;
 let worker,ready=false,workId=0,waiting=new Map(),phase=null,doc=null,base=null,proposal=null,pending=null,generation=0,selection=0,showSource=false,zoom=100,viewEpoch=0,comparisonEpoch=0,mergeFiles=[],serial=0,dirtyDownloaded=false;
@@ -201,7 +202,7 @@ async function refreshDeviceDraft(){
  }catch{if(stamp!==draftReadEpoch)return;draftKnown=false;draftButtons();}finally{draftReading=false;}
 }
 function showDocumentUI(){
- $('opening').hidden=true;entryEpoch++;$('entry-report').hidden=true;$('entry-inventory').replaceChildren();$('work').hidden=false;document.querySelector('.mobile-nav').hidden=false;
+ $('opening').hidden=true;entryEpoch++;$('entry-report').hidden=true;$('device-draft').hidden=true;$('entry-inventory').replaceChildren();$('work').hidden=false;document.querySelector('.mobile-nav').hidden=false;
  $('file-label').textContent=doc.name;mobile('instruct',false);refresh();
 }
 function checkedDraftShape(r,nb,nw){
@@ -320,7 +321,7 @@ function clarify(text,error=true){
 }
 function clearDoc(){
  generation++;viewEpoch++;resetSearch(true);cleanProposal();doc=base=null;lastDownload=null;back=[];forward=[];historyLimit=false;documentId=deviceVersion=savedDoc=null;selection=0;zoom=100;$('paper-inner').className='';$('zoom-value').textContent='100%';showSource=false;dirtyDownloaded=false;
- clearTools();$('document-tools').open=false;$('outline-panel').open=false;$('work').hidden=true;$('opening').hidden=false;$('entry-report').hidden=false;$('file').value='';$('instruction').value='';$('old').value='';$('replacement').value='';$('new-text').value='';$('download-name').value='מסמך ערוך';$('file-label').textContent='';$('doc-summary').textContent='';$('page-list').replaceChildren();$('manual-page').replaceChildren();$('change-list').replaceChildren();$('clarification').hidden=true;$('question').textContent='';picture('paper',null);statusUI();
+ clearTools();$('document-tools').open=false;$('outline-panel').open=false;$('work').hidden=true;$('opening').hidden=false;$('entry-report').hidden=false;$('device-draft').hidden=false;$('file').value='';$('instruction').value='';$('old').value='';$('replacement').value='';$('new-text').value='';$('download-name').value='מסמך ערוך';$('file-label').textContent='';$('doc-summary').textContent='';$('page-list').replaceChildren();$('manual-page').replaceChildren();$('change-list').replaceChildren();$('clarification').hidden=true;$('question').textContent='';picture('paper',null);statusUI();
 }
 async function openFile(f){
  if(!f||!ready||phase||doc)return;
@@ -695,3 +696,81 @@ window.addEventListener('beforeunload',e=>{if(doc?.journal.length||proposal){e.p
 toggleManual();boot();
 
 if(advanced)refreshDeviceDraft();
+
+// ---- Click a word in the document to edit it ----
+let wordTarget=null;
+for(const f of FONTS){const o=node('option',f.label);o.value=f.id;$('word-font').append(o);}
+function logicalWordAndLine(hit){
+  // Match the visual word against logical lines; never guess.
+  const rev=[...hit.word].reverse().join('');
+  const candidates=[...new Set([hit.word,rev])];
+  for(const line of hit.logical??[]){
+    for(const w of candidates){
+      const parts=line.split(w);
+      if(parts.length===2&&w.trim())return {word:w,line};
+    }
+  }
+  return null;
+}
+async function openWordEdit(hit){
+  const matched=logicalWordAndLine(hit);
+  if(!matched){notice('לא הצלחנו לזהות את המילה בוודאות, אז לא ניחשנו. אפשר לכתוב הוראה בעברית או לבחור שורה מהרשימה.',true);return;}
+  wordTarget={...matched,page:selection,size:hit.size};
+  $('word-line').textContent=`בשורה: ${matched.line}`;
+  $('word-text').value=matched.word;
+  $('word-font').value='original';
+  $('word-size').value='';
+  $('word-size').placeholder=`כמו המקור (${Math.round(hit.size*10)/10})`;
+  $('word-dialog').showModal();
+  $('word-text').focus();$('word-text').select();
+}
+$('paper-inner').addEventListener('click',async e=>{
+  if(!doc||phase||showSource||$('paper').hidden)return;
+  const rect=$('paper').getBoundingClientRect();if(!rect.width)return;
+  const p=doc.pages[selection];
+  const x=(e.clientX-rect.left)/rect.width*p.width, y=(e.clientY-rect.top)/rect.height*p.height;
+  const stamp=generation;
+  const r=await query('word',{bytes:doc.bytes,index:selection,x,y},12000);
+  if(stamp!==generation||!doc)return;
+  if(!r.ok){notice('לא נמצאה מילה קריאה במקום הזה. אפשר ללחוץ על מילה אחרת או לכתוב הוראה בעברית.',true);return;}
+  openWordEdit(r);
+});
+$('word-cancel').onclick=()=>$('word-dialog').close();
+$('word-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  if(!wordTarget)return;
+  const next=$('word-text').value.trim();
+  if(!next||next===wordTarget.word){$('word-dialog').close();return;}
+  const replacement=wordTarget.line.replace(wordTarget.word,next);
+  const step={kind:'replace',page:wordTarget.page,old:wordTarget.line,replacement};
+  const fontId=$('word-font').value;
+  if(fontId&&fontId!=='original'){
+    step.fontId=fontId;
+    step.fontBytes=await fontBytes(fontId);
+    step.fallbackBytes=await fontBytes(latinCompanion(fontId));
+    if(!step.fontBytes){notice('לא הצלחנו לטעון את הפונט שנבחר.',true);return;}
+  }
+  const size=$('word-size').valueAsNumber;
+  if(Number.isFinite(size)&&size>0)step.sizeOverride=size;
+  $('word-dialog').close();
+  setPlan([step],'word-edit');
+});
+// Keyboard / no-click alternative: edit a line from a list.
+async function refreshLineList(){
+  const box=$('line-list');box.replaceChildren();
+  if(!doc)return;
+  const stamp=generation,index=selection;
+  const r=await query('lines',{bytes:doc.bytes,index},12000);
+  if(stamp!==generation||index!==selection||!r.ok)return;
+  for(const line of r.lines){
+    const b=node('button',line.text);b.type='button';
+    b.onclick=async()=>{
+      const cx=(line.box[0]+line.box[2])/2, cy=(line.box[1]+line.box[3])/2;
+      const hit=await query('word',{bytes:doc.bytes,index,x:cx,y:cy},12000);
+      if(hit.ok)openWordEdit(hit);else notice('לא הצלחנו לזהות את השורה בוודאות.',true);
+    };
+    box.append(b);
+  }
+  if(!r.lines.length)box.append(node('p','לא נמצא טקסט קריא בעמוד הזה.','small'));
+}
+$('line-list-box').addEventListener('toggle',e=>{if(e.target.open)refreshLineList();});

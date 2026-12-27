@@ -4,7 +4,8 @@ import * as pdf from 'mupdf';
 import { getDocument,GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import fontRaw from './edit-font.ttf?inline';
-import { gate, LIMITS, Refusal, stop, render, replaceLine, locateFullLine } from './engine.mjs';
+import { gate, LIMITS, Refusal, stop, render, replaceLine, replaceLineStyled, locateFullLine, wordAt, pageLines } from './engine.mjs';
+import { fontBytes, closestFont, latinCompanion } from './fonts.mjs';
 import { inventory,plainText } from './document-info.mjs';
 import { localSearch } from './search-local.mjs';
 import { runOperation,imageDimensions } from './operations.mjs';
@@ -88,7 +89,18 @@ async function edit(bytes,steps,extra){
    const current=await reader(working,true), target=targetFor({...step,page:index<0?null:index},current);
    if(target.ok===false)return requestRefusal(target.reason,j);
    hit=target.page;
-   out=await replaceLine(working,target.old,target.replacement,reader,hit);
+   if(step.fontId&&step.fontId!=='original'||step.sizeOverride){
+     const chosenId=step.fontId&&step.fontId!=='original'?step.fontId:closestFont('');
+     const bytes=step.fontBytes??await fontBytes(chosenId);
+     if(!bytes)return requestRefusal('missing-glyph',j);
+     out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,step.sizeOverride??null,step.fallbackBytes??await fontBytes(latinCompanion(chosenId)));
+   }else{
+     out=await replaceLine(working,target.old,target.replacement,reader,hit);
+     if(!out.ok&&out.reason==='missing-glyph'&&step.approveClosestFont){
+       const bytes=await fontBytes(closestFont(out.fontName??''));
+       if(bytes)out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,null,await fontBytes(latinCompanion(closestFont(''))));
+     }
+   }
    if(out.ok)changes.push({kind:'replace',id:ids[hit],old:target.old,next:target.replacement,title:target.title??false});
   }else if(step.kind==='blank'||step.kind==='duplicate'){
    if(steps.length!==1)return requestRefusal('request',j);
@@ -104,7 +116,8 @@ async function edit(bytes,steps,extra){
   }else if(overlay.has(step.kind)){
    const marking=step.kind==='stamp';const stamped=marking?stampText(step.stamp,step.date):null;
    if(marking&&!stamped)return requestRefusal('request',j);
-   out=await runOperation(sources,{...step,kind:marking?'add-text':step.kind,...(marking?{text:stamped}:{}),page:index},reader,font);
+   const chosen=step.fontId&&step.fontId!=='original'?await fontBytes(step.fontId):null;
+   out=await runOperation(sources,{...step,kind:marking?'add-text':step.kind,...(marking?{text:stamped}:{}),page:index},reader,chosen??font);
    if(out.ok)changes.push({kind:step.kind,id:ids[index],...(marking?{text:stamped}:{})});
   }else if(assembly.has(step.kind)){
    if(step.kind==='merge'){
@@ -173,6 +186,12 @@ self.onmessage=async({data:m})=>{
    const n=approved(m.bytes);if(!Number.isInteger(m.index)||m.index<0||m.index>=n)stop('page-plan');
    const p=(await reader(m.bytes,true))[m.index];const target=snapTarget(p,m);
    result=target?{ok:true,target,png:render(m.bytes,m.index)}:requestRefusal('snap');
+  }else if(m.type==='word'){
+   approved(m.bytes);const hit=wordAt(m.bytes,m.index,m.x,m.y);
+   const logical=(await reader(m.bytes,true))[m.index]?.lines.map(l=>l.text)??[];
+   result=hit?{ok:true,...hit,logical}:requestRefusal('word-not-found');
+  }else if(m.type==='lines'){
+   approved(m.bytes);result={ok:true,lines:pageLines(m.bytes,m.index)};
   }else if(m.type==='image-info'){result={ok:true,...imageDimensions(m.bytes)};
   }else if(m.type==='edit'){result=await edit(m.bytes,m.steps,m.extra);}
   else if(m.type==='resolve'){const n=approved(m.bytes),p=await reader(m.bytes,true);if(p.length!==n)stop('output');

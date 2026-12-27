@@ -20,3 +20,26 @@
 
 .phase-unavailable{display:none!important}
 .changed-part{background:#fff1a8;color:#212419;font-weight:700;border-radius:.16em;padding-inline:.06em} footer a{color:inherit;text-underline-offset:.2em}
+
+/* 2026-12-27 display upgrade: clearer steps, bigger primary action,
+   click-to-edit affordance, calmer first screen. */
+.steps{display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin:.9rem 0}
+.steps li{background:var(--soft);border:1px solid var(--line);border-radius:2rem;padding:.35rem .8rem;font-weight:700;font-size:.88rem}
+.steps li:not(:last-child)::after{content:" ←";color:var(--muted)}
+#choose{font-size:1.12rem;padding:.85rem 1.5rem;border-radius:.8rem}
+#demo{padding:.85rem 1.2rem;border-radius:.8rem}
+.click-hint{font-weight:700;color:var(--accent);margin:.2rem 0 .5rem}
+#paper-inner{cursor:pointer}
+#paper-inner:hover img{outline:2px solid #9fc6b8;outline-offset:2px}
+.line-list{display:grid;gap:.35rem;margin:.5rem 0}
+.line-list button{text-align:start;background:#fff;color:var(--ink);border-color:#9cb5ac;font-weight:400;min-height:44px}
+#word-dialog{width:min(26rem,100% - 1.4rem)}
+#word-dialog form{display:grid;gap:.35rem}
+@media(max-width:770px){
+ .welcome{padding:1.2rem 1rem}
+ .welcome h1{font-size:2.1rem}
+ #choose,#demo{width:100%;min-height:56px}
+ .actions button{min-height:52px}
+ .inventory-entry{margin-block:.6rem}
+ .docbar .actions button{min-height:48px}
+}
