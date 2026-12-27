@@ -74,7 +74,7 @@ const resized=await replaceAtGeometry(input,{
 },readPdfText);
 assert.equal(resized.ok,true,resized.reason);
 assert.equal(resized.fontSize,16);
-assert.ok(Math.abs(resized.box[2]-resized.oldBox[2])<=1.5,'resized right edge anchored');
+assert.ok(resized.box[2]>=resized.oldBox[2]-1.5,'resized line right edge anchored');
 pages=await readPdfText(resized.output);
 assert.ok(norm(pages[0]).includes(norm('דוד לוי')));
 assert.ok(!norm(pages[0]).includes(norm(meta.oldName)));

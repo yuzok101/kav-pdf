@@ -117,6 +117,7 @@ async function edit(bytes,steps,extra){
        ['sans','sans-bold','serif','serif-bold','latin-sans','latin-sans-bold','latin-serif','latin-serif-bold'].map(fontBytes));
      const opts={page:hit,box:target.geometry.box,baseline:target.geometry.baseline,
        size:target.geometry.size,oldText:target.old,newText:target.replacement,
+       rtl:target.geometry.rtl,delete:!!step.delete,
        fontBytes:bytes,fallbackBytes:step.fallbackBytes??await fontBytes(latinCompanion(chosenId)),
        fontSet:{sans,sansBold,serif,serifBold,latin,latinBold,latinSerif,latinSerifBold},
        explicitFont:explicit,
@@ -141,6 +142,8 @@ async function edit(bytes,steps,extra){
          if(line){target.geometry={box:line.box,size:line.size,mode:'line'};out=await geometryEdit();}
        }
      }
+   }else if(step.delete||target.geometry&&[...target.replacement].length!==[...target.old].length){
+     out=target.geometry?await geometryEdit():{ok:false,reason:'not-found'};
    }else{
      out=await replaceLine(working,target.old,target.replacement,reader,hit);
      if(!out.ok&&!target.geometry&&!['signed','protected'].includes(out.reason)){

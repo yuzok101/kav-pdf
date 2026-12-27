@@ -654,10 +654,10 @@ function activity(candidate){
  return `${kinds[first.kind]??'שינוי'}${Number.isInteger(first.id)?` בעמוד ${first.id+1}`:''}`;
 }
 function showApproveBar(request){
- const step=request.steps[0];let summary='';
- if(step?.old!==undefined){const rawNext=step.replacement??step.next;
+ const step=request.steps[0];let summary='';const clip=t=>t.length>28?t.slice(0,28)+'…':t;
+ if(step?.delete){summary=`נמחק: ${clip(displayText(step.old))}`;}
+ else if(step?.old!==undefined){const rawNext=step.replacement??step.next;
   const parts=diffParts(displayText(step.old,rawNext),displayText(rawNext));
-  const clip=t=>t.length>28?t.slice(0,28)+'…':t;
   summary=`${clip(parts.old[1]||displayText(step.old,rawNext))} ← ${clip(parts.next[1]||displayText(rawNext))}`;
  }else summary=kinds[step?.kind]??'שינוי';
  $('approve-summary').textContent=summary;$('approve-summary').title=summary;
@@ -817,8 +817,10 @@ function wordMode(mode){
  if(!wordTarget)return;
  wordTarget.mode=mode;
  const line=mode==='line';
- $('word-title').textContent=line?'שינוי שורה':'שינוי מילה';
- $('word-text-label').textContent=line?'השורה החדשה':'המילה החדשה';
+ const noun=line?'שורה':wordTarget.isDate?(wordTarget.dateKind==='time'?'שעה':'תאריך'):'מילה';
+ $('word-title').textContent=`שינוי ${noun}`;
+ $('word-text-label').textContent=line?'השורה החדשה':wordTarget.isDate?'התאריך החדש':'המילה החדשה';
+ $('word-delete-btn').textContent=line?'מחיקת השורה':`מחיקת ה${noun}`;
  $('word-text').value=line?wordTarget.line:wordTarget.word;
  $('word-line-btn').hidden=line;$('word-word-btn').hidden=!line;
  markSelection(line?wordTarget.lineBox:wordTarget.box);
@@ -826,9 +828,11 @@ function wordMode(mode){
 }
 async function openWordEdit(hit,mode='word'){
   if(proposal){notice('אשרו או בטלו את השינוי הנוכחי קודם.');return;}
-  const matched=hit.logicalWord?{word:hit.logicalWord,line:hit.logicalLine??hit.logicalWord}:logicalWordAndLine(hit);
-  if(!matched){notice('לא הצלחנו לזהות את המילה בוודאות, אז לא ניחשנו. אפשר לכתוב הוראה בעברית ב״עוד אפשרויות״ או לבחור שורה מהרשימה.',true);return;}
-  wordTarget={...matched,page:selection,size:hit.size,baseline:hit.baseline,box:hit.box,lineBox:hit.lineBox,mode,fontName:hit.fontName??'',bold:!!hit.bold};
+  // The worker returns the logical word/line from the glyph geometry
+  // itself (dates included), so a readable click always opens editing.
+  const matched=hit.logicalWord?{word:hit.logicalWord,line:hit.logicalLine??hit.logicalWord}
+    :logicalWordAndLine(hit)??{word:displayText(hit.word),line:displayText(hit.line)};
+  wordTarget={...matched,page:selection,size:hit.size,baseline:hit.baseline,box:hit.box,lineBox:hit.lineBox,mode,fontName:hit.fontName??'',bold:!!hit.bold,isDate:!!hit.isDate,dateKind:hit.dateKind??null,rtlLine:hit.rtlLine};
   $('word-line').textContent=`בשורה: ${displayText(matched.line)}`;
   $('word-font').value='original';
   $('word-size').value='';
@@ -851,6 +855,16 @@ $('paper-inner').addEventListener('click',async e=>{
   openWordEdit(r);
 });
 $('word-cancel').onclick=()=>{$('word-dialog').close();markSelection(null);};
+$('word-delete-btn').onclick=async()=>{
+  if(!wordTarget)return;
+  const line=wordTarget.mode==='line';
+  const current=line?wordTarget.line:wordTarget.word;
+  const step={kind:'replace',page:wordTarget.page,old:current,replacement:'',delete:true,
+    geometry:{box:line?wordTarget.lineBox:wordTarget.box,baseline:wordTarget.baseline,size:wordTarget.size,mode:wordTarget.mode,fontName:wordTarget.fontName??'',rtl:wordTarget.rtlLine}};
+  $('word-dialog').close();markSelection(null);
+  await setPlan([step],'word-edit');
+  if(proposal?.origin==='word-edit'){compareMode('after');await prepare();}
+};
 $('word-form').addEventListener('submit',async e=>{
   e.preventDefault();
   if(!wordTarget)return;
@@ -858,7 +872,7 @@ $('word-form').addEventListener('submit',async e=>{
   const current=wordTarget.mode==='line'?wordTarget.line:wordTarget.word;
   if(!next||next===current){$('word-dialog').close();markSelection(null);return;}
   const step={kind:'replace',page:wordTarget.page,old:current,replacement:next,
-    geometry:{box:wordTarget.mode==='line'?wordTarget.lineBox:wordTarget.box,baseline:wordTarget.baseline,size:wordTarget.size,mode:wordTarget.mode,fontName:wordTarget.fontName??''}};
+    geometry:{box:wordTarget.mode==='line'?wordTarget.lineBox:wordTarget.box,baseline:wordTarget.baseline,size:wordTarget.size,mode:wordTarget.mode,fontName:wordTarget.fontName??'',rtl:wordTarget.rtlLine}};
   const fontId=$('word-font').value;
   if(fontId&&fontId!=='original'){
     step.fontId=fontId;

@@ -194,3 +194,4 @@ body.approving .paper-canvas{max-height:calc(100dvh - 300px)}
  .zoom-bar button{min-width:42px;padding:.35rem .4rem}
  .click-hint{font-size:.9rem}
 }
+#word-delete-btn{color:#b3261e;border-color:#e3b3ae}

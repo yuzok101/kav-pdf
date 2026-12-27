@@ -333,6 +333,16 @@ export async function replaceLine(input, old, replacement, readLogicalPages, onl
       const pageBox=baseline[r.p].b;
       const newBox=[box[0]+shift-(rtl?0:0),box[1],box[2]+shift+(rtl?0:(newW-oldW)/1000*r.fontSize),box[3]];
       if(newBox[0]<pageBox[0]+1||newBox[2]>pageBox[2]-1)stop('width');
+      // Never grow over a neighbour (the ID number after a longer name):
+      // hand wider replacements to the geometry path, which rewrites the
+      // whole line with the rest shifted and proper spaces.
+      if(newW>oldW+0.5){
+        const baseY=[...origSpan.selected][0].origin[1];
+        const neighbour=baseline[r.p].chars.some(c=>!origSpan.selected.has(c)&&c.c.trim()
+          &&Math.abs(c.origin[1]-baseY)<=Math.max(2,r.fontSize*.6)
+          &&c.box[0]<newBox[2]-.5&&c.box[2]>newBox[0]+.5);
+        if(neighbour)stop('width');
+      }
     }
     // Keep all explicit origins and existing tight spacing. Each input glyph in
     // a segmented line is replaced only with an equal-advance glyph in its slot.
@@ -380,9 +390,79 @@ export function render(bytes,index){
   finally{pix?.destroy();page?.destroy();d.destroy();}
 }
 
-// Click-to-edit: locate the word under a point (PDF points, top-left origin
-// as rendered). Returns visual-order text; the caller matches it against the
-// logical line and refuses to guess when the match is not unique.
+// ---- Date / time recognition ----
+// A date is one editable unit, not three words. Clicking any part of it
+// (day, month, year, separator, month name) selects the whole date.
+// Detection runs on the logical-order line (recovered from the physical
+// glyph sequence with the bidi algorithm) and on the physical string, so
+// fragmented digits and reversed visual segments in Hebrew PDFs are found.
+const GREG_MONTHS='ינואר|פברואר|מרץ|מארס|אפריל|מאי|יוני|יולי|אוגוסט|ספטמבר|אוקטובר|נובמבר|דצמבר';
+const HEB_MONTHS='תשרי|חשוון|מרחשוון|כסלו|טבת|שבט|אדר(?:\\s*[אב][׳\u05f3\']?)?|ניסן|אייר|סיון|תמוז|אב|אלול';
+const ENG_MONTHS='January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec';
+const HEB_YEAR='(?:ה[׳\u05f3\']\\s*)?ת[א-ת]{2,3}[״"\u05f4][א-ת]';
+const HEB_DAY='[א-ת]{1,2}[״"\u05f4][א-ת]|[א-ת][׳\u05f3\']|[א-ת]{1,2}';
+// Digit groups may be fragmented glyph-by-glyph with gaps that became
+// spaces ("0 6 / 1 0 / 2 0 2 6"), so allow one optional space between digits.
+const D2='\\d(?:\\s?\\d)?', D4='\\d(?:\\s?\\d){3}';
+const digitsOf=s=>s.replace(/\D/g,'');
+const validDM=(d,m)=>{const dd=+digitsOf(d),mm=+digitsOf(m);return dd>=1&&dd<=31&&mm>=1&&mm<=12;};
+const DATE_PATTERNS=[
+  // ISO 2026-10-06 (also with . or /)
+  {kind:'date',re:new RegExp(`(?<!\\d)(${D4})\\s*[-/.]\\s*(${D2})\\s*[-/.]\\s*(${D2})(?!\\d)`,'gu'),
+   ok:m=>validDM(m[3],m[2])},
+  // 06/10/2026, 6.10.26, 06-10-2026, spaces around separators allowed
+  {kind:'date',re:new RegExp(`(?<!\\d)(${D2})\\s*[/.\\-]\\s*(${D2})\\s*[/.\\-]\\s*(${D4}|${D2})(?!\\d)`,'gu'),
+   ok:m=>validDM(m[1],m[2])},
+  // 6 באוקטובר 2026 / 6 אוקטובר, 2026 / ב־6 באוקטובר תשפ״ז
+  {kind:'date',re:new RegExp(`(?<![\\p{L}\\d])(?:ב[-־]?\\s*)?(${D2})\\s+(?:ב[-־]?)?(?:${GREG_MONTHS})(?:\\s*,?\\s*(?:${D4}|${HEB_YEAR}))?(?![\\p{L}\\d])`,'gu'),
+   ok:m=>{const d=+digitsOf(m[1]);return d>=1&&d<=31;}},
+  // October 6, 2026
+  {kind:'date',re:new RegExp(`(?<![\\p{L}\\d])(?:${ENG_MONTHS})\\.?\\s+(${D2})(?:st|nd|rd|th)?(?:\\s*,?\\s*${D4})?(?![\\p{L}\\d])`,'giu'),
+   ok:m=>{const d=+digitsOf(m[1]);return d>=1&&d<=31;}},
+  // כ״ה תשרי תשפ״ז / כה בתשרי תשפז / יום שני כ״ה תשרי
+  {kind:'date',re:new RegExp(`(?<![\\p{L}\\d])(?:${HEB_DAY})\\s+(?:ב[-־]?)?(?:${HEB_MONTHS})(?:\\s+(?:${HEB_YEAR}|ת[א-ת]{3,4}|${D4}))?(?![\\p{L}\\d])`,'gu'),
+   ok:()=>true},
+  // אוקטובר 2026 (month + year)
+  {kind:'date',re:new RegExp(`(?<![\\p{L}\\d])(?:ב[-־]?)?(?:${GREG_MONTHS})\\s+${D4}(?!\\d)`,'gu'),ok:()=>true},
+  // תשרי תשפ״ז (Hebrew month + year)
+  {kind:'date',re:new RegExp(`(?<![\\p{L}\\d])(?:ב[-־]?)?(?:${HEB_MONTHS})\\s+(?:${HEB_YEAR}|ת[א-ת]{3,4})(?![\\p{L}\\d])`,'gu'),ok:()=>true},
+  // Year range 2026-2027 / 2026–27 (after full dates, longest wins)
+  {kind:'date',re:new RegExp(`(?<!\\d)(${D4})\\s*[-–—]\\s*(${D4}|${D2})(?!\\d)`,'gu'),
+   ok:m=>{const a=+digitsOf(m[1]),b=digitsOf(m[2]);const bb=b.length===2?Math.floor(a/100)*100+ +b:+b;
+     return a>=1900&&a<=2200&&bb>=a&&bb-a<=30;}},
+  // Standalone Hebrew year תשפ״ז
+  {kind:'date',re:new RegExp(`(?<![\\p{L}\\d])${HEB_YEAR}(?![\\p{L}\\d])`,'gu'),ok:()=>true},
+  // Time 18:30 / 18:30:45, optional לפנה״צ / אחה״צ
+  {kind:'time',re:new RegExp(`(?<!\\d)(${D2})\\s*:\\s*(\\d\\s?\\d)(?:\\s*:\\s*(\\d\\s?\\d))?(?:\\s*(?:לפנה[״"\u05f4]צ|אחה[״"\u05f4]צ|בבוקר|בערב|AM|PM))?(?!\\d)`,'giu'),
+   ok:m=>{const h=+digitsOf(m[1]),mi=+digitsOf(m[2]),s=m[3]?+digitsOf(m[3]):0;
+     return h<=24&&mi<=59&&s<=59&&(h<24||mi===0);}},
+  // Day/month without year 06/10 (only with slash, to spare decimals)
+  {kind:'date',re:new RegExp(`(?<!\\d)(${D2})\\s*/\\s*(${D2})(?!\\d)`,'gu'),
+   ok:m=>validDM(m[1],m[2])},
+];
+export function dateSpansIn(text){
+  if(typeof text!=='string'||!text)return [];
+  const found=[];
+  for(const {kind,re,ok} of DATE_PATTERNS){
+    re.lastIndex=0;
+    for(const m of text.matchAll(re)){
+      if(!ok(m))continue;
+      const start=m.index,end=start+m[0].length;
+      if(end-start<3)continue;
+      found.push({start,end,text:m[0],kind});
+    }
+  }
+  // Longest span wins; drop anything overlapping an accepted span.
+  found.sort((a,b)=>(b.end-b.start)-(a.end-a.start)||a.start-b.start);
+  const kept=[];
+  for(const f of found)if(!kept.some(k=>f.start<k.end&&f.end>k.start))kept.push(f);
+  return kept.sort((a,b)=>a.start-b.start);
+}
+
+// Click-to-edit: locate the word (or whole date/time) under a point (PDF
+// points, top-left origin as rendered). Returns the physical glyphs plus
+// the logical-order word and line recovered with the bidi algorithm, so
+// the caller never has to guess or refuse a readable click.
 function mergedLines(s){
   // MuPDF splits one visual line into several structured lines when the
   // text is fragmented over runs/fonts. Merge by baseline so a clicked
@@ -419,6 +499,40 @@ export function wordAt(input,pageIndex,x,y){
     for(const line of mergedLines(s)){
       const {seq,box,size}=line;
       if(x<box[0]-2||x>box[2]+2||y<box[1]-3||y>box[3]+3)continue;
+      // Physical (left-to-right as rendered) string + glyph per index;
+      // a wide gap becomes an inserted space with no glyph.
+      let phys='';const glyphAt=[];
+      seq.forEach((c,i)=>{
+        if(i&&c.c!==' '&&seq[i-1].c!==' '&&c.box[0]-seq[i-1].box[2]>size*.35){phys+=' ';glyphAt.push(null);}
+        phys+=c.c;glyphAt.push(c);
+      });
+      const rtlLine=/[\u05d0-\u05ea]/.test(phys);
+      const levels=bidi.getEmbeddingLevels(phys,rtlLine?'rtl':'ltr');
+      const order=bidi.getReorderedIndices(phys,levels); // logical pos -> phys index
+      const logical=order.map(i=>phys[i]).join('');
+      const collapse=t=>t.replace(/\s+/gu,' ').trim();
+      // Date/time spans from both orders, mapped back to glyphs.
+      const dateSpans=[];
+      for(const span of dateSpansIn(logical)){
+        const glyphs=[...new Set(order.slice(span.start,span.end).map(i=>glyphAt[i]).filter(Boolean))];
+        if(glyphs.length)dateSpans.push({glyphs,text:collapse(span.text),kind:span.kind});
+      }
+      for(const span of dateSpansIn(phys)){
+        const glyphs=[...new Set(glyphAt.slice(span.start,span.end).filter(Boolean))];
+        if(!glyphs.length)continue;
+        const key=glyphs.map(c=>seq.indexOf(c)).sort((a,b)=>a-b).join(',');
+        if(dateSpans.some(d=>d.glyphs.map(c=>seq.indexOf(c)).sort((a,b)=>a-b).join(',')===key))continue;
+        // Physical numeric date: its logical text is the same string.
+        dateSpans.push({glyphs,text:collapse(span.text),kind:span.kind});
+      }
+      const spanBox=glyphs=>[Math.min(...glyphs.map(c=>c.box[0])),Math.min(...glyphs.map(c=>c.box[1])),
+                              Math.max(...glyphs.map(c=>c.box[2])),Math.max(...glyphs.map(c=>c.box[3]))];
+      // A click anywhere inside a date's box (digit, separator, month
+      // name, or the gap between parts) selects the whole date.
+      const dateHit=dateSpans
+        .map(d=>({...d,box:spanBox(d.glyphs)}))
+        .filter(d=>x>=d.box[0]-2&&x<=d.box[2]+2)
+        .sort((a,b)=>(a.box[2]-a.box[0])-(b.box[2]-b.box[0]))[0]??null;
       const words=[];let cur=[];
       for(const c of seq){
         if(c.c===' '||c.c==='\t'){if(cur.length)words.push(cur);cur=[];continue;}
@@ -426,17 +540,25 @@ export function wordAt(input,pageIndex,x,y){
         cur.push(c);
       }
       if(cur.length)words.push(cur);
-      const hit=words.find(wd=>x>=wd[0].box[0]-2&&x<=wd.at(-1).box[2]+2)
+      const wordHit=words.find(wd=>x>=wd[0].box[0]-2&&x<=wd.at(-1).box[2]+2)
         ??words.reduce((best,wd)=>{const cx=(wd[0].box[0]+wd.at(-1).box[2])/2;
           return !best||Math.abs(cx-x)<best.d?{wd,d:Math.abs(cx-x)}:best;},null)?.wd;
-      if(!hit)return null;
-      const wbox=[Math.min(...hit.map(c=>c.box[0])),Math.min(...hit.map(c=>c.box[1])),
-                  Math.max(...hit.map(c=>c.box[2])),Math.max(...hit.map(c=>c.box[3]))];
+      const hit=dateHit?[...dateHit.glyphs].sort((a,b)=>a.origin[0]-b.origin[0]):wordHit;
+      if(!hit?.length)return null;
+      const wbox=spanBox(hit);
       const majority=(key)=>hit.filter(c=>c[key]).length*2>=hit.length;
+      // Logical text of exactly these glyphs, via the bidi index mapping.
+      const hitSet=new Set(hit);
+      const logicalPositions=order.map((pi,lp)=>glyphAt[pi]&&hitSet.has(glyphAt[pi])?lp:-1).filter(lp=>lp>=0);
+      const logicalWord=dateHit?dateHit.text
+        :logicalPositions.length?collapse(logical.slice(Math.min(...logicalPositions),Math.max(...logicalPositions)+1))
+        :collapse(hit.map(c=>c.c).join(''));
       return {word:hit.map(c=>c.c).join(''),box:wbox,size:hit[0].size,
               bold:majority('bold'),serif:majority('serif'),
               fontName:hit.find(c=>c.c.trim())?.fontName??'',color:hit[0].color,
-              line:line.text,lineBox:box,baseline:hit[0].origin[1]};
+              line:line.text,lineBox:box,baseline:hit[0].origin[1],
+              logicalWord,logicalLine:collapse(logical),rtlLine,
+              isDate:!!dateHit,dateKind:dateHit?.kind??null};
     }
     return null;
   }catch{return null;}finally{d?.destroy();}
@@ -676,18 +798,25 @@ function lineItems(lineGlyphs,selected,newVisual,size,bold,serif,color){
   for(const c of seq){
     if(chosen.has(c)){
       if(!inserted){
-        if(gapSpace(prev,c))items.push({text:' ',size,bold,serif,color});
-        items.push({text:newVisual,size,bold,serif,color,replacement:true});
+        // Empty newVisual is a deletion: insert nothing; the next
+        // neighbour's gap adds back exactly one space, closing the hole.
+        if(newVisual){
+          if(gapSpace(prev,c)&&items.length)items.push({text:' ',size,bold,serif,color});
+          items.push({text:newVisual,size,bold,serif,color,replacement:true});
+        }
         inserted=true;
       }
       prev=c;continue;
     }
-    if(gapSpace(prev,c)&&items.length&&!items.at(-1).text.endsWith(' '))
-      items.push({text:' ',size:c.size,bold:c.bold,serif:c.serif,color:c.color});
+    if(gapSpace(prev,c)&&items.length&&!items.at(-1).text.endsWith(' ')){
+      const gap=c.box[0]-prev.box[2];
+      const spaces=gap>size*1.5?Math.min(40,Math.max(1,Math.round(gap/(size*.28)))):1;
+      items.push({text:' '.repeat(spaces),size:c.size,bold:c.bold,serif:c.serif,color:c.color});
+    }
     items.push({text:c.c,size:c.size,bold:c.bold,serif:c.serif,color:c.color});
     prev=c;
   }
-  if(!inserted)items.push({text:newVisual,size,bold,serif,color,replacement:true});
+  if(!inserted&&newVisual)items.push({text:newVisual,size,bold,serif,color,replacement:true});
   // Merge neighbours with identical style.
   const merged=[];
   for(const item of items){
@@ -753,6 +882,40 @@ function drawRunsContent(placed,tagFor,pageBox){
   return draw;
 }
 
+function planLineRewrite(pool,{selected,sameLine,newVisual,size,bold,serif,color,rtl,baseline,pageBox,origSize}){
+  const chosen=new Set(selected);
+  const lineAll=[...selected,...sameLine].sort((a,b)=>a.origin[0]-b.origin[0]);
+  const selIdx=lineAll.map((c,i)=>chosen.has(c)?i:-1).filter(i=>i>=0);
+  let lo=Math.min(...selIdx),hi=Math.max(...selIdx);
+  const maxGap=Math.max(3*origSize,36);
+  while(lo>0&&lineAll[lo].box[0]-lineAll[lo-1].box[2]<=maxGap)lo--;
+  while(hi<lineAll.length-1&&lineAll[hi+1].box[0]-lineAll[hi].box[2]<=maxGap)hi++;
+  for(let guard=0;guard<lineAll.length+1;guard++){
+    const lineGlyphs=lineAll.slice(lo,hi+1);
+    const items=lineItems(lineGlyphs,selected,newVisual,size,bold,serif,color);
+    const runs=measureItems(pool,items);
+    const layout=layoutRuns(runs,{rtl,
+      anchorRight:Math.max(...lineGlyphs.map(c=>c.box[2])),
+      anchorLeft:Math.min(...lineGlyphs.map(c=>c.box[0])),
+      baseline,pageBox,size});
+    if(layout.wrapped)return {lineGlyphs,items,runs,layout};
+    const inLine=new Set(lineGlyphs);
+    const overlapping=lineAll.map((c,i)=>({c,i})).filter(({c})=>!inLine.has(c)
+      &&c.box[0]<layout.box[2]-.5&&c.box[2]>layout.box[0]+.5);
+    if(!overlapping.length)return {lineGlyphs,items,runs,layout};
+    lo=Math.min(lo,...overlapping.map(x=>x.i));
+    hi=Math.max(hi,...overlapping.map(x=>x.i));
+  }
+  const lineGlyphs=lineAll;
+  const items=lineItems(lineGlyphs,selected,newVisual,size,bold,serif,color);
+  const runs=measureItems(pool,items);
+  const layout=layoutRuns(runs,{rtl,
+    anchorRight:Math.max(...lineGlyphs.map(c=>c.box[2])),
+    anchorLeft:Math.min(...lineGlyphs.map(c=>c.box[0])),
+    baseline,pageBox,size});
+  return {lineGlyphs,items,runs,layout};
+}
+
 // Geometry replacement for fragmented lines: when the old text is split over
 // several Tj/TJ runs, fonts or positions (the usual case in real official
 // documents), replaceLine/replaceLineStyled refuse 'unisolated' because no
@@ -768,8 +931,10 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
     const {page,box,oldText=null,newText,fontBytes}=opts??{};
     if(!(input instanceof Uint8Array)||input.length>LIMITS.bytes||!(fontBytes instanceof Uint8Array))stop('limit');
     if(view(input.subarray(0,5))!=='%PDF-')stop('not-pdf');
-    if(!SAFE.test(newText??'')||newText.trim()!==newText)stop('request');
-    if(oldText!==null&&(!SAFE.test(oldText)||oldText.trim()!==oldText||norm(oldText)===norm(newText)))stop('request');
+    const deleting=opts.delete===true||newText==='';
+    if(!deleting&&(!SAFE.test(newText??'')||newText.trim()!==newText))stop('request');
+    if(deleting&&newText!=='')stop('request');
+    if(oldText!==null&&(!SAFE.test(oldText)||oldText.trim()!==oldText||!deleting&&norm(oldText)===norm(newText)))stop('request');
     if(!Array.isArray(box)||box.length!==4||!box.every(Number.isFinite)||box[2]<=box[0]||box[3]<=box[1])stop('request');
     if(opts.color!==undefined&&(!Array.isArray(opts.color)||opts.color.length!==3||opts.color.some(v=>!Number.isFinite(v)||v<0||v>1)))stop('request');
     if(typeof readLogicalPages!=='function')stop('output');
@@ -798,7 +963,7 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
     if(logical.length!==n)stop('output');
     const oldBox=[Math.min(...selected.map(c=>c.box[0])),Math.min(...selected.map(c=>c.box[1])),
                   Math.max(...selected.map(c=>c.box[2])),Math.max(...selected.map(c=>c.box[3]))];
-    const rtl=/[\u05d0-\u05ea]/.test(newText);
+    const rtl=typeof opts.rtl==='boolean'?opts.rtl:/[\u05d0-\u05ea]/.test(newText||oldText||'');
     const newVisual=visual(newText);
     pool=new FontPool(opts);
     const newRuns=measureItems(pool,[{text:newVisual,size,bold,serif,color,replacement:true}]);
@@ -810,7 +975,7 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
     const rightBound=Math.min(pageBox[2]-1,...sameLine.filter(c=>c.box[0]>=oldBox[2]-1).map(c=>c.box[0]-1));
     const avail=rtl?oldBox[2]-leftBound:rightBound-oldBox[0];
     let redactGlyphs=selected,items,runs,layout,reflowed=false;
-    if(newWidth<=avail){
+    if(!deleting&&newWidth<=avail&&avail-newWidth<=size*1.5){
       items=[{text:newVisual,size,bold,serif,color,replacement:true}];
       runs=newRuns;
       layout=layoutRuns(runs,{rtl,anchorRight:oldBox[2],anchorLeft:oldBox[0],baseline,pageBox,size});
@@ -818,19 +983,8 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
       // Wider than the slot: rewrite the whole line at the same size,
       // neighbours shifted. Line = contiguous glyphs on this baseline.
       reflowed=true;
-      const lineAll=[...selected,...sameLine].sort((a,b)=>a.origin[0]-b.origin[0]);
-      const selIdx=lineAll.map((c,i)=>chosen.has(c)?i:-1).filter(i=>i>=0);
-      let lo=Math.min(...selIdx),hi=Math.max(...selIdx);
-      const maxGap=Math.max(3*origSize,36);
-      while(lo>0&&lineAll[lo].box[0]-lineAll[lo-1].box[2]<=maxGap)lo--;
-      while(hi<lineAll.length-1&&lineAll[hi+1].box[0]-lineAll[hi].box[2]<=maxGap)hi++;
-      const lineGlyphs=lineAll.slice(lo,hi+1);
-      redactGlyphs=lineGlyphs;
-      items=lineItems(lineGlyphs,selected,newVisual,size,bold,serif,color);
-      runs=measureItems(pool,items);
-      const anchorRight=Math.max(...lineGlyphs.map(c=>c.box[2]));
-      const anchorLeft=Math.min(...lineGlyphs.map(c=>c.box[0]));
-      layout=layoutRuns(runs,{rtl,anchorRight,anchorLeft,baseline,pageBox,size});
+      const plan=planLineRewrite(pool,{selected,sameLine,newVisual,size,bold,serif,color,rtl,baseline,pageBox,origSize});
+      redactGlyphs=plan.lineGlyphs;items=plan.items;runs=plan.runs;layout=plan.layout;
     }
     const redactSet=new Set(redactGlyphs);
     const others=snap.chars.filter(c=>!redactSet.has(c));
@@ -907,13 +1061,17 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
     const newChars=after[page].chars.filter((_,i)=>!used.has(i)).sort((a,b)=>Math.round(a.origin[1])-Math.round(b.origin[1])||a.origin[0]-b.origin[0]);
     if(norm(newChars.map(c=>c.c).join(''))!==norm(drawnText))stop('output');
     const replChars=newChars.filter(c=>Math.abs(c.size-size)<=.6);
-    if(!replChars.length)stop('layout');
-    const newBox=[Math.min(...newChars.map(c=>c.box[0])),Math.min(...newChars.map(c=>c.box[1])),
-                  Math.max(...newChars.map(c=>c.box[2])),Math.max(...newChars.map(c=>c.box[3]))];
-    const unionBox=[Math.min(oldBox[0],newBox[0],layout.box[0])-1,Math.min(oldBox[1],newBox[1],layout.box[1])-1,
-                    Math.max(oldBox[2],newBox[2],layout.box[2])+1,Math.max(oldBox[3],newBox[3],layout.box[3])+1];
+    if(!replChars.length&&drawnText.trim())stop('layout');
+    const newBox=newChars.length
+      ?[Math.min(...newChars.map(c=>c.box[0])),Math.min(...newChars.map(c=>c.box[1])),
+        Math.max(...newChars.map(c=>c.box[2])),Math.max(...newChars.map(c=>c.box[3]))]
+      :oldBox;
+    const redactBox=[Math.min(...redactGlyphs.map(c=>c.box[0])),Math.min(...redactGlyphs.map(c=>c.box[1])),
+                     Math.max(...redactGlyphs.map(c=>c.box[2])),Math.max(...redactGlyphs.map(c=>c.box[3]))];
+    const unionBox=[Math.min(oldBox[0],newBox[0],layout.box[0],redactBox[0])-1,Math.min(oldBox[1],newBox[1],layout.box[1],redactBox[1])-1,
+                    Math.max(oldBox[2],newBox[2],layout.box[2],redactBox[2])+1,Math.max(oldBox[3],newBox[3],layout.box[3],redactBox[3])+1];
     const changedPixels=verifyPixels(src,out,n,page,unionBox);
-    return {ok:true,output,pages:n,page,box:newBox,oldBox,redactBox:oldBox,baseline,
+    return {ok:true,output,pages:n,page,box:newBox,oldBox,redactBox,baseline,
             fontSize:size,origSize,bold,serif,reflowed,wrapped:layout.wrapped,shrunk:false,
             changedPixels,kind:'geometry',old:oldText,new:newText};
   }catch(e){return {ok:false,reason:e instanceof Refusal?e.message:'unreadable'};}
@@ -930,7 +1088,9 @@ export async function replaceFlattened(input,opts,readLogicalPages){
     const {page,box,oldText=null,newText,fontBytes}=opts??{};
     if(!(input instanceof Uint8Array)||!(fontBytes instanceof Uint8Array))stop('limit');
     if(view(input.subarray(0,5))!=='%PDF-')stop('not-pdf');
-    if(!SAFE.test(newText??'')||newText.trim()!==newText)stop('request');
+    const deleting=opts.delete===true||newText==='';
+    if(!deleting&&(!SAFE.test(newText??'')||newText.trim()!==newText))stop('request');
+    if(deleting&&newText!=='')stop('request');
     if(!Array.isArray(box)||box.length!==4||!box.every(Number.isFinite))stop('request');
     src=new pdf.PDFDocument(input);const n=gate(src);
     if(!Number.isInteger(page)||page<0||page>=n)stop('page-plan');
@@ -952,7 +1112,7 @@ export async function replaceFlattened(input,opts,readLogicalPages){
     const baseline=Math.min(pageBox[3]-1,Math.max(pageBox[1]+1,rawBaseline));
     const bold=majorityOf(selected,'bold'),serif=majorityOf(selected,'serif');
     const color=opts.color??selected.find(c=>c.c.trim())?.color??[0,0,0];
-    const rtl=/[\u05d0-\u05ea]/.test(newText);
+    const rtl=typeof opts.rtl==='boolean'?opts.rtl:/[\u05d0-\u05ea]/.test(newText||oldText||'');
     const newVisual=visual(newText);
     pool=new FontPool(opts);
     const newRuns=measureItems(pool,[{text:newVisual,size,bold,serif,color,replacement:true}]);
@@ -963,26 +1123,14 @@ export async function replaceFlattened(input,opts,readLogicalPages){
     const rightBound=Math.min(pageBox[2]-1,...sameLine.filter(c=>c.box[0]>=oldBox[2]-1).map(c=>c.box[0]-1));
     const avail=rtl?oldBox[2]-leftBound:rightBound-oldBox[0];
     let items,runs,layout,paintGlyphs=selected,reflowed=false;
-    if(!selected.length||newWidth<=avail){
+    if(!selected.length||!deleting&&newWidth<=avail&&avail-newWidth<=size*1.5){
       items=[{text:newVisual,size,bold,serif,color,replacement:true}];
       runs=newRuns;
       layout=layoutRuns(runs,{rtl,anchorRight:oldBox[2],anchorLeft:oldBox[0],baseline,pageBox,size});
     }else{
       reflowed=true;
-      const lineAll=[...selected,...sameLine].sort((a,b)=>a.origin[0]-b.origin[0]);
-      const selIdx=lineAll.map((c,i)=>chosen.has(c)?i:-1).filter(i=>i>=0);
-      let lo=Math.min(...selIdx),hi=Math.max(...selIdx);
-      const maxGap=Math.max(3*origSize,36);
-      while(lo>0&&lineAll[lo].box[0]-lineAll[lo-1].box[2]<=maxGap)lo--;
-      while(hi<lineAll.length-1&&lineAll[hi+1].box[0]-lineAll[hi].box[2]<=maxGap)hi++;
-      const lineGlyphs=lineAll.slice(lo,hi+1);
-      paintGlyphs=lineGlyphs;
-      items=lineItems(lineGlyphs,selected,newVisual,size,bold,serif,color);
-      runs=measureItems(pool,items);
-      layout=layoutRuns(runs,{rtl,
-        anchorRight:Math.max(...lineGlyphs.map(c=>c.box[2])),
-        anchorLeft:Math.min(...lineGlyphs.map(c=>c.box[0])),
-        baseline,pageBox,size});
+      const plan=planLineRewrite(pool,{selected,sameLine,newVisual,size,bold,serif,color,rtl,baseline,pageBox,origSize});
+      paintGlyphs=plan.lineGlyphs;items=plan.items;runs=plan.runs;layout=plan.layout;
     }
     const paintBox=paintGlyphs.length
       ?[Math.min(...paintGlyphs.map(c=>c.box[0])),Math.min(...paintGlyphs.map(c=>c.box[1])),

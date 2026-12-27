@@ -122,6 +122,18 @@ for(const c of chars){
   assert.equal(c.size,14,`every line glyph 14pt, got ${c.size} for ${c.c}`);
   assert.equal(c.bold,true,`every line glyph bold, got ${c.fontName} for ${c.c}`);
 }
+// No glyph overlaps its neighbour and word gaps stay open: the longer
+// name shifts the label and number left instead of connecting to them.
+{
+  const sorted=[...chars].sort((a,b)=>a.origin[0]-b.origin[0]);
+  let minGap=Infinity;
+  for(let i=1;i<sorted.length;i++){
+    const gap=sorted[i].box[0]-sorted[i-1].box[2];
+    minGap=Math.min(minGap,gap);
+    assert.ok(gap>=-0.5,`glyphs overlap: ${sorted[i-1].c}/${sorted[i].c} gap ${gap.toFixed(2)}`);
+  }
+  console.log('min glyph gap',minGap.toFixed(2));
+}
 const heights=chars.map(c=>c.box[3]-c.box[1]);
 console.log('glyph height min/max',Math.min(...heights).toFixed(2),Math.max(...heights).toFixed(2));
 await writeFile('/home/hatch/workspace/kav-pdf-qa/shots7/bold-after-long.png',render(long.output,0));
