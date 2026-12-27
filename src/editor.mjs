@@ -828,7 +828,7 @@ async function openWordEdit(hit,mode='word'){
   if(proposal){notice('אשרו או בטלו את השינוי הנוכחי קודם.');return;}
   const matched=hit.logicalWord?{word:hit.logicalWord,line:hit.logicalLine??hit.logicalWord}:logicalWordAndLine(hit);
   if(!matched){notice('לא הצלחנו לזהות את המילה בוודאות, אז לא ניחשנו. אפשר לכתוב הוראה בעברית ב״עוד אפשרויות״ או לבחור שורה מהרשימה.',true);return;}
-  wordTarget={...matched,page:selection,size:hit.size,baseline:hit.baseline,box:hit.box,lineBox:hit.lineBox,mode};
+  wordTarget={...matched,page:selection,size:hit.size,baseline:hit.baseline,box:hit.box,lineBox:hit.lineBox,mode,fontName:hit.fontName??'',bold:!!hit.bold};
   $('word-line').textContent=`בשורה: ${displayText(matched.line)}`;
   $('word-font').value='original';
   $('word-size').value='';
@@ -858,7 +858,7 @@ $('word-form').addEventListener('submit',async e=>{
   const current=wordTarget.mode==='line'?wordTarget.line:wordTarget.word;
   if(!next||next===current){$('word-dialog').close();markSelection(null);return;}
   const step={kind:'replace',page:wordTarget.page,old:current,replacement:next,
-    geometry:{box:wordTarget.mode==='line'?wordTarget.lineBox:wordTarget.box,baseline:wordTarget.baseline,size:wordTarget.size,mode:wordTarget.mode}};
+    geometry:{box:wordTarget.mode==='line'?wordTarget.lineBox:wordTarget.box,baseline:wordTarget.baseline,size:wordTarget.size,mode:wordTarget.mode,fontName:wordTarget.fontName??''}};
   const fontId=$('word-font').value;
   if(fontId&&fontId!=='original'){
     step.fontId=fontId;

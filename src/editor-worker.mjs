@@ -4,7 +4,7 @@ import * as pdf from 'mupdf';
 import { getDocument,GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import fontRaw from './edit-font.ttf?inline';
-import { gate, LIMITS, Refusal, stop, render, replaceLine, replaceLineStyled, replaceAtGeometry, replaceFlattened, locateFullLine, wordAt, pageLines, visual } from './engine.mjs';
+import { gate, LIMITS, Refusal, stop, render, replaceLine, replaceLineStyled, replaceAtGeometry, replaceFlattened, locateFullLine, locateWord, wordAt, pageLines, visual } from './engine.mjs';
 import { fontBytes, closestFont, latinCompanion } from './fonts.mjs';
 import { inventory,plainText } from './document-info.mjs';
 import { localSearch } from './search-local.mjs';
@@ -107,12 +107,19 @@ async function edit(bytes,steps,extra){
    }
    hit=target.page;
    const geometryEdit=async()=>{
-     const chosenId=step.fontId&&step.fontId!=='original'?step.fontId:closestFont('');
+     const explicit=!!(step.fontId&&step.fontId!=='original');
+     const chosenId=explicit?step.fontId:closestFont(target.geometry.fontName??'');
      const bytes=step.fontBytes??await fontBytes(chosenId);
      if(!bytes)return {ok:false,reason:'missing-glyph'};
+     // Full weight/family set so the engine can match the original
+     // bold/serif exactly and rewrite a whole line at the same size.
+     const [sans,sansBold,serif,serifBold,latin,latinBold,latinSerif,latinSerifBold]=await Promise.all(
+       ['sans','sans-bold','serif','serif-bold','latin-sans','latin-sans-bold','latin-serif','latin-serif-bold'].map(fontBytes));
      const opts={page:hit,box:target.geometry.box,baseline:target.geometry.baseline,
        size:target.geometry.size,oldText:target.old,newText:target.replacement,
        fontBytes:bytes,fallbackBytes:step.fallbackBytes??await fontBytes(latinCompanion(chosenId)),
+       fontSet:{sans,sansBold,serif,serifBold,latin,latinBold,latinSerif,latinSerifBold},
+       explicitFont:explicit,
        sizeOverride:step.sizeOverride??null};
      let result=await replaceAtGeometry(working,opts,reader);
      // Last resort, always works on a regular document: flatten the page.
@@ -136,6 +143,10 @@ async function edit(bytes,steps,extra){
      }
    }else{
      out=await replaceLine(working,target.old,target.replacement,reader,hit);
+     if(!out.ok&&!target.geometry&&!['signed','protected'].includes(out.reason)){
+       const found=locateWord(working,hit,target.old);
+       if(found)target.geometry={box:found.box,baseline:found.baseline,size:found.size,fontName:found.fontName,mode:'word'};
+     }
      if(!out.ok&&target.geometry&&!['signed','protected'].includes(out.reason))out=await geometryEdit();
      else if(!out.ok&&out.reason==='missing-glyph'&&step.approveClosestFont){
        const bytes=await fontBytes(closestFont(out.fontName??''));
