@@ -66,6 +66,7 @@
     <div class="actions toolbar">
       <button class="secondary" type="button" id="undo" disabled title="ביטול שינוי אחרון">בטל</button>
       <button class="secondary" type="button" id="redo" disabled title="החזרת שינוי אחרון">החזר</button>
+      <button class="secondary" type="button" id="signature-btn" title="בחירת חתימה מהמסמך">חתימה</button>
       <button type="button" id="download" disabled>הורדה</button>
       <button class="secondary small-btn" type="button" id="close">סגירה</button>
     </div>
@@ -121,7 +122,7 @@
     <section id="display" class="viewer" aria-labelledby="display-title">
       <h2 id="display-title" tabindex="-1" class="sr">תצוגת המסמך</h2>
       <div class="viewer-head">
-        <p class="click-hint">לחצו על מילה, שורה או חתימה</p>
+        <p class="click-hint">לחצו על מילה או שורה לשינוי. לחתימה: כפתור „חתימה” למעלה</p>
         <div class="actions zoom-bar">
           <button class="secondary" type="button" id="source-toggle" aria-pressed="false" disabled>מקור</button>
           <button class="secondary" type="button" id="zoom-out" aria-label="הקטנת תצוגה">−</button>
@@ -334,6 +335,10 @@
   <h2 id="signature-title">חתימה</h2>
   <p class="small" id="signature-note">זוהתה חתימה במסמך.</p>
   <img id="signature-preview" alt="תצוגה מקדימה של החתימה">
+  <div class="actions sig-trim" role="radiogroup" aria-label="מה לקחת">
+    <label><input type="radio" name="sig-trim" id="sig-trim-only" checked> רק החתימה, בלי המלל שמתחת</label>
+    <label><input type="radio" name="sig-trim" id="sig-trim-with"> עם המלל שמתחת</label>
+  </div>
   <div class="actions sig-actions">
     <button type="button" id="sig-copy">העתקה למקום אחר</button>
     <button type="button" class="secondary" id="sig-move">העברה</button>

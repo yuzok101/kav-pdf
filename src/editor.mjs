@@ -59,6 +59,14 @@ function diffParts(old,next){ // display strings -> [before, changed, after] eac
          next:[b.slice(0,start).join(''),b.slice(start,b.length-end).join(''),end?b.slice(-end).join(''):'']};
 }
 const $=id=>document.getElementById(id), q=(s,r=document)=>[...r.querySelectorAll(s)];
+// Normal hamburger menu: all secondary options live in one drawer.
+{
+  const more=$('more-work'),summary=more.querySelector('summary');
+  summary.textContent='☰';
+  summary.setAttribute('aria-label','תפריט אפשרויות');
+  summary.title='תפריט אפשרויות';
+  document.querySelector('.toolbar')?.append(more);
+}
 const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
 const bin=s=>Uint8Array.from(atob(s.split(',')[1]),c=>c.charCodeAt(0));
 const mb=32*1024*1024, imageLimit=2*1024*1024;
@@ -67,7 +75,7 @@ function nativeShares(){try{return typeof navigator.share==='function'&&navigato
 const supportsShare=nativeShares();
 const kinds={stamp:'חותמת משרדית',restored:'עותק ששוחזר מהאחסון המקומי',replace:'החלפת טקסט',title:'עדכון כותרת','add-text':'הוספת טקסט',image:'הוספת תמונה','drawn-mark':'חתימה מצוירת',rotate:'סיבוב עמוד',blank:'הוספת עמוד ריק',duplicate:'שכפול עמוד',reorder:'שינוי סדר עמודים',omit:'השמטת עמוד',split:'חילוץ עמודים',merge:'מיזוג מסמכים',signature:'חתימה','signature-copy':'העתקת חתימה','signature-move':'העברת חתימה','signature-delete':'מחיקת חתימה'};
 const overlay=new Set(['image','add-text','drawn-mark','stamp']);
-const messages={protected:'המסמך מוגן. אין אפשרות להזין סיסמה או להוציא עותק ערוך.',signed:'זוהתה חתימה דיגיטלית או הגנת חתימה. עריכה והורדה של עותק ערוך חסומות.',complex:'במסמך יש תוכן פעיל שלא ניתן לערוך בבטחה, למשל JavaScript או טופס XFA.',history:'לא הצלחנו לאמת את שלמות הקובץ. אין תצוגה או עותק מתוקן.',unreadable:'לא הצלחנו לפתוח ולאמת את הקובץ. בחרו PDF אחר, או בקשו עותק תקין ממי שיצר אותו.','not-pdf':'הקובץ לא זוהה כ־PDF.','limit':'הקובץ חורג מהמגבלות הבטוחות שנבדקו: עד 32 MB ועד 100 עמודים.',thumbnail:'במסמך קיימת תצוגה ממוזערת מוטמעת שלא ניתן לוודא שתתאים לעותק. אפשר לצפות במקור, אבל העריכה חסומה.',request:'הפעולה או הטקסט אינם בתבנית נתמכת.',ambiguous:'הטקסט מופיע ביותר מעמוד אחד. הוסיפו להוראה את מספר העמוד.','ambiguous-in-page':'אין יעד יחיד שמאומת בעמוד. ציינו שורה שלמה וייחודית; לא נבחר יעד במקומכם.','exact-target':'לא נמצאה שורה שלמה מתאימה. אם הטקסט סרוק, מצויר או מפוצל, לא תמיד ניתן לשנות אותו.',title:'לא נמצאה כותרת אחת שאפשר לזהות בבטחה. ציינו את מלוא השורה הקיימת והחדשה.',image:'בחרו תמונת PNG או JPEG תקינה עד 2 MB.','image-orientation':'בתמונה יש נתון כיוון שלא נבדק. בחרו תמונה אחרת או יצאו אותה מחדש.',overlap:'ההצמדה חופפת לשורה המקורית. הזיזו את המיקום או בחרו מקום אחר.',placement:'המיקום או הגודל אינם מתאימים לעמוד. התאימו את המיקום או הקטינו במפורש.',width:'הטקסט החדש לא נכנס בעמוד באותו גודל. נסו ניסוח קצר יותר, או בחרו גודל קטן יותר במפורש בעריכת המילה.','missing-glyph':'בגופן המקורי אין את התווים החדשים, אז לא החלפנו בשקט. לחצו על המילה ובחרו פונט מהרשימה, או נסו ניסוח אחר.',mark:'ציירו קו אחד לפחות. חתימה מצוירת אינה חתימה דיגיטלית.','page-plan':'סדר העמודים או הבחירה אינם חוקיים.','merge-input':'בחרו לפחות קובץ PDF נוסף.','outline-target':'אי אפשר לאמת את יעד הסימנייה אחרי הפעולה, או שהעמוד שלה ייעלם. לא נוצר עותק ששובר את הסימנייה.',
+const messages={protected:'המסמך מוגן בסיסמה. בלי הסיסמה אי אפשר לפתוח אותו.',signed:'המסמך חתום דיגיטלית. אפשר לערוך; החתימה תוסר מהעותק הערוך.',complex:'במסמך יש תוכן פעיל שלא ניתן לערוך בבטחה, למשל JavaScript או טופס XFA.',history:'לא הצלחנו לאמת את שלמות הקובץ. אין תצוגה או עותק מתוקן.',unreadable:'לא הצלחנו לפתוח ולאמת את הקובץ. בחרו PDF אחר, או בקשו עותק תקין ממי שיצר אותו.','not-pdf':'הקובץ לא זוהה כ־PDF.','limit':'הקובץ חורג מהמגבלות הבטוחות שנבדקו: עד 32 MB ועד 100 עמודים.',thumbnail:'במסמך קיימת תצוגה ממוזערת מוטמעת שלא ניתן לוודא שתתאים לעותק. אפשר לצפות במקור, אבל העריכה חסומה.',request:'הפעולה או הטקסט אינם בתבנית נתמכת.',ambiguous:'הטקסט מופיע ביותר מעמוד אחד. הוסיפו להוראה את מספר העמוד.','ambiguous-in-page':'אין יעד יחיד שמאומת בעמוד. ציינו שורה שלמה וייחודית; לא נבחר יעד במקומכם.','exact-target':'לא נמצאה שורה שלמה מתאימה. אם הטקסט סרוק, מצויר או מפוצל, לא תמיד ניתן לשנות אותו.',title:'לא נמצאה כותרת אחת שאפשר לזהות בבטחה. ציינו את מלוא השורה הקיימת והחדשה.',image:'בחרו תמונת PNG או JPEG תקינה עד 2 MB.','image-orientation':'בתמונה יש נתון כיוון שלא נבדק. בחרו תמונה אחרת או יצאו אותה מחדש.',overlap:'ההצמדה חופפת לשורה המקורית. הזיזו את המיקום או בחרו מקום אחר.',placement:'המיקום או הגודל אינם מתאימים לעמוד. התאימו את המיקום או הקטינו במפורש.',width:'הטקסט החדש לא נכנס בעמוד באותו גודל. נסו ניסוח קצר יותר, או בחרו גודל קטן יותר במפורש בעריכת המילה.','missing-glyph':'בגופן המקורי אין את התווים החדשים, אז לא החלפנו בשקט. לחצו על המילה ובחרו פונט מהרשימה, או נסו ניסוח אחר.',mark:'ציירו קו אחד לפחות. חתימה מצוירת אינה חתימה דיגיטלית.','page-plan':'סדר העמודים או הבחירה אינם חוקיים.','merge-input':'בחרו לפחות קובץ PDF נוסף.','outline-target':'אי אפשר לאמת את יעד הסימנייה אחרי הפעולה, או שהעמוד שלה ייעלם. לא נוצר עותק ששובר את הסימנייה.',
  'complex-assembly':'אי אפשר לשמור בבטחה על מבנה המסמך בפעולת העמודים הזו.','outside-change':'בדיקת פלט גילתה שינוי מחוץ לאזור המיועד.','logical-order':'סדר הטקסט בתוצר לא אומת.','unisolated':'לא ניתן לבודד בבטחה את שורת הטקסט.',layout:'המיקום או העיצוב לא נשמרו.','not-found':'לא נמצאה שורה נתמכת באותו יעד.',output:'לא הצלחנו לאמת את העותק שנוצר.',render:'לא הצלחנו לאמת שהשינוי נראה במיקום שנבחר.',structure:'מבנה העמוד אינו נתמך.',cancelled:'הבדיקה הופסקה. הטיוטה הקודמת לא השתנתה.',timeout:'הבדיקה הופסקה בגלל מגבלת זמן. הטיוטה הקודמת לא השתנתה.'};
 let downloadNameManual=false;
 let searchState=null,searchEpoch=0,searchHighlight=null,txtEpoch=0,auditEpoch=0,outlineEpoch=0,txtSnapshot=null;
@@ -332,6 +340,7 @@ function statusUI(){
  $('close').disabled=!!phase;$('reset').disabled=!!phase;
  $('export').hidden=!doc?.journal.length||!!proposal||!!phase;
  $('download').disabled=!doc?.journal.length||!!proposal||!!phase;
+ $('signature-btn').disabled=!doc||!!proposal||!!phase;
  $('search-run').disabled=!ready||!!phase;
  for(const id of ['doc-audit','txt-page','txt-all','audit-file','outline-load'])$(id).disabled=!ready||!!phase;
  const sameDownload=lastDownload?.doc===doc&&lastDownload.name===currentDownloadName();
@@ -387,14 +396,20 @@ async function openFile(f){
  phase='inspect';statusUI();notice('בודק התאמה, הגנה ומספר עמודים במכשיר…');
  let bytes;try{bytes=new Uint8Array(await f.arrayBuffer());}catch{phase=null;statusUI();notice(messages.unreadable,true);return;}
  if(phase!=='inspect')return;
- const result=await query('inspect',{bytes});phase=null;statusUI();
+ let result=await query('inspect',{bytes});
+ if(!result.ok&&result.reason==='protected'){
+  const password=prompt('המסמך מוגן בסיסמה. מה הסיסמה?');
+  if(password)result=await query('inspect',{bytes,password});
+ }
+ phase=null;statusUI();
  if(!result.ok){notice(messages[result.reason]??messages.unreadable,true);$('choose').focus();return;}
+ if(result.bytes)bytes=result.bytes;
  const ids=result.pages.map((_,i)=>({key:`s:${i}`,name:`עמוד ${i+1} במקור`}));
  base=doc={name:f.name,bytes,pages:result.pages,ids,journal:[]};documentId=crypto.randomUUID?.()??null;generation++;
  downloadNameManual=false;$('download-name').value=safeName(f.name);
  showDocumentUI();
  picture('paper',result.png,'תצוגה חזותית של עמוד 1 במסמך המקורי');$('view-status').textContent='עמוד 1 · מקור';
- notice('המסמך נפתח. בדיקת התאמה נוספת תיערך לפי כל פעולה.');$('doc-title').focus();
+ notice(result.signed?'המסמך נפתח. הוא חתום דיגיטלית — אפשר לערוך, והחתימה הדיגיטלית תוסר מהעותק הערוך.':'המסמך נפתח. אפשר ללחוץ על מילה, שורה או חתימה ולשנות.');$('doc-title').focus();
 }
 function labelIndex(i){return `עמוד ${i+1}`;}
 function refresh(){
@@ -414,7 +429,7 @@ function refresh(){
  statusUI();
 }
 async function showPage(){
- if(!doc)return;clearText();statusUI();const tick=++viewEpoch, selected=doc.ids[selection], where=showSource?base:doc,index=showSource?where.ids.findIndex(x=>x.key===selected.key):selection;
+ if(!doc)return;clearText();document.querySelectorAll('.sig-choice').forEach(el=>el.remove());statusUI();const tick=++viewEpoch, selected=doc.ids[selection], where=showSource?base:doc,index=showSource?where.ids.findIndex(x=>x.key===selected.key):selection;
  document.documentElement.style.setProperty('--page-aspect',String(doc.pages[selection].width/doc.pages[selection].height));
  $('source-toggle').setAttribute('aria-pressed',String(showSource));$('source-toggle').textContent=showSource?'חזרה לטיוטה':'מקור';
  picture('paper',null);highlightPaper();
@@ -605,7 +620,7 @@ async function prepare(){
   if(!r.ok){const at=steps[r.index]?.page;if(quick)cleanProposal();notice(`${Number.isInteger(at)?`לא ניתן היה להשלים פעולה בעמוד ${at+1}. `:''}לא בוצעו שינויים. ${messages[r.reason]??messages.output}`,true);return;}
   const uid=++serial;
   const ids=r.order.map((n,i)=>Number.isInteger(n)?doc.ids[n]:typeof n==='object'?{key:`${uid}:new:${i}`,name:n.kind==='blank'?'עמוד ריק חדש':`עותק של ${doc.ids[n.origin].name}`}:{key:`${uid}:${n}`,name:`מקור ${Number(n.slice(1).split(':')[0])+1} · עמוד ${Number(n.split(':')[1])+1}`});
-  pending={name:doc.name,stateId:uid,bytes:r.output,pages:r.pages,ids,journal:[...doc.journal,r.changes],stamp:request.stamp,origin:request.origin,review:request.origin==='search-plan'?new Set(steps.map(s=>doc.ids[s.page].key)):new Set(),shown:new Set()};
+  pending={name:doc.name,stateId:uid,bytes:r.output,signatureRemoved:!!r.signatureRemoved,pages:r.pages,ids,journal:[...doc.journal,r.changes],stamp:request.stamp,origin:request.origin,review:request.origin==='search-plan'?new Set(steps.map(s=>doc.ids[s.page].key)):new Set(),shown:new Set()};
   $('proposal-actions').hidden=true;$('placements').hidden=true;$('merge-box').hidden=true;$('comparison').hidden=false;
   const select=$('compare-page');select.replaceChildren();
   const omitted=doc.ids.filter(x=>!ids.some(y=>y.key===x.key));
@@ -678,8 +693,9 @@ function commit(){
  back.push({snapshot:doc,action:activity(candidate),key:doc.ids[selection]?.key});forward=[];
  while(back.length>HISTORY_STEPS||historyBytes([base,candidate,...back.map(x=>x.snapshot)])>HISTORY_BYTES){back.shift();historyLimit=true;}
  doc=candidate;generation++;showSource=false;cleanProposal();refresh();showPage();
- notice(quick?`השינוי אושר. אפשר להוריד את העותק מהסרגל למעלה, או לבטל.${branch?' פעולה חדשה בוצעה; אי אפשר עוד לחדש את מה שבוטל.':''}`
-  :`השינוי אושר. אפשר לבטל אותו או להוריד עותק שנבדק.${branch?' פעולה חדשה בוצעה; אי אפשר עוד לחדש את מה שבוטל.':''}`);
+ notice((quick?`השינוי אושר. אפשר להוריד את העותק מהסרגל למעלה, או לבטל.${branch?' פעולה חדשה בוצעה; אי אפשר עוד לחדש את מה שבוטל.':''}`
+  :`השינוי אושר. אפשר לבטל אותו או להוריד עותק שנבדק.${branch?' פעולה חדשה בוצעה; אי אפשר עוד לחדש את מה שבוטל.':''}`)
+  +(candidate.signatureRemoved?' החתימה הדיגיטלית הוסרה מהעותק הערוך.':''));
  if(quick)$('display-title').focus({preventScroll:true});else $('download').focus();
 }
 function history(which){
@@ -873,15 +889,14 @@ $('paper-inner').addEventListener('click',async e=>{
   const p=doc.pages[selection];
   const x=(e.clientX-rect.left)/rect.width*p.width, y=(e.clientY-rect.top)/rect.height*p.height;
   const stamp=generation;
-  // A confident signature wins over word editing at the same spot.
-  const sig=await query('signature',{bytes:doc.bytes,index:selection,x,y},12000);
-  if(stamp!==generation||!doc)return;
-  if(sig.ok&&sig.found&&sig.confident){openSignature(sig);return;}
+  // Yoni's rule: a signature is chosen ONLY via the "חתימה" button and
+  // then tapping the signature itself. A plain tap in the document is
+  // always word/line editing (table cells included), never signature.
+  clearSigChoices();
   const r=await query('word',{bytes:doc.bytes,index:selection,x,y},12000);
   if(stamp!==generation||!doc)return;
   if(!r.ok){
-    if(sig.ok&&sig.imageBox){openSignatureImage(sig);return;}
-    notice('לא נמצאה מילה קריאה במקום הזה. אפשר ללחוץ על מילה אחרת, או לבחור אזור חתימה ידנית מ״עוד אפשרויות״.',true);return;
+    notice('לא נמצאה מילה קריאה במקום הזה. אפשר ללחוץ על מילה אחרת. לחתימה: לחצו על כפתור „חתימה” למעלה.',true);return;
   }
   openWordEdit(r);
 });
@@ -947,9 +962,22 @@ function sigPreview(bytes){
   $('signature-preview').src=sigPreviewUrl??'';
   return sigPreviewUrl;
 }
+let sigFullBox=null;
+async function sigApplyTrim(){
+  if(!sigTarget||!sigFullBox)return;
+  const trim=$('sig-trim-only').checked;
+  const prev=await query('signature-preview',{bytes:doc.bytes,index:sigTarget.page,box:sigFullBox,trimText:trim},12000);
+  if(!prev.ok)return;
+  sigTarget.box=prev.box;sigPreview(prev.png);markSelection(prev.box);
+}
+$('sig-trim-only').onchange=sigApplyTrim;
+$('sig-trim-with').onchange=sigApplyTrim;
 function openSignature(sig){
   if(proposal){notice('אשרו או בטלו את השינוי הנוכחי קודם.');return;}
   sigTarget={page:selection,box:sig.box,confident:true};
+  sigFullBox=sig.box;
+  $('sig-trim-only').checked=true;
+  sigApplyTrim();
   $('signature-title').textContent='חתימה';
   $('signature-note').textContent='זוהתה חתימה במסמך. אפשר להעתיק אותה לכל מקום, להעביר או למחוק.';
   sigPreview(sig.png);
@@ -965,6 +993,7 @@ async function openSignatureImage(sig){
   if(stamp!==generation||!doc)return;
   if(!prev.ok){notice('לא הצלחנו לחתוך את התמונה הזו. אפשר לבחור אזור חתימה ידנית מ״עוד אפשרויות״.',true);return;}
   sigTarget={page:selection,box:prev.box,confident:false};
+  sigFullBox=sig.imageBox;$('sig-trim-only').checked=true;sigApplyTrim();
   $('signature-title').textContent='זו החתימה?';
   $('signature-note').textContent='לא זיהינו בוודאות חתימה כאן. אם זו החתימה, אפשר להעתיק אותה; אם לא, בחרו אזור ידנית.';
   sigPreview(prev.png);
@@ -988,6 +1017,43 @@ $('sig-copy').onclick=()=>{if(sigTarget){sigCloseDialog();startSigPlacement('cop
 $('sig-move').onclick=()=>{if(sigTarget){sigCloseDialog();startSigPlacement('move');}};
 $('sig-manual2').onclick=()=>{sigCloseDialog();startSigManual();};
 $('sig-manual').onclick=()=>startSigManual();
+function clearSigChoices(){document.querySelectorAll('.sig-choice').forEach(el=>el.remove());}
+// Dedicated toolbar button (Yoni): press "חתימה", the detected
+// signatures are highlighted on the document, tap one to choose it.
+// Nothing detected -> manual area selection, never a refusal.
+$('signature-btn').onclick=async()=>{
+  if(!doc||phase)return;
+  if(proposal){notice('אשרו או בטלו את השינוי הנוכחי קודם.');return;}
+  if(document.querySelector('.sig-choice')){
+    clearSigChoices();notice('בחירת החתימה בוטלה.');return;
+  }
+  const stamp=generation,index=selection;
+  const r=await query('signatures',{bytes:doc.bytes,index},12000);
+  if(stamp!==generation||index!==selection||!doc)return;
+  const candidates=r.ok?r.candidates:[];
+  if(!candidates.length){
+    notice('לא זוהתה חתימה בעמוד הזה. גררו מסגרת סביב החתימה.');
+    startSigManual();return;
+  }
+  const p=doc.pages[selection];
+  candidates.forEach((c,i)=>{
+    const b=node('button',undefined,'sig-choice');b.type='button';
+    b.setAttribute('aria-label',`בחירת חתימה ${i+1}`);
+    b.style.left=(c.box[0]/p.width*100)+'%';b.style.top=(c.box[1]/p.height*100)+'%';
+    b.style.width=((c.box[2]-c.box[0])/p.width*100)+'%';
+    b.style.height=((c.box[3]-c.box[1])/p.height*100)+'%';
+    b.append(node('span',candidates.length>1?`חתימה ${i+1}`:'חתימה'));
+    b.onclick=async ev=>{
+      ev.stopPropagation();clearSigChoices();
+      const prev=await query('signature-preview',{bytes:doc.bytes,index:selection,box:c.box},12000);
+      if(prev.ok)openSignature({box:prev.box,png:prev.png});
+      else notice('לא הצלחנו לחתוך את החתימה הזו. אפשר לבחור אזור ידנית.',true);
+    };
+    $('paper-inner').append(b);
+  });
+  notice(candidates.length>1?`זוהו ${candidates.length} חתימות — לחצו על החתימה שרוצים.`:'זוהתה חתימה — לחצו עליה כדי לבחור.');
+  document.querySelector('.paper-canvas')?.scrollIntoView({block:'center'});
+};
 
 function sigOverlay(){
   let el=$('sig-overlay');
@@ -1128,6 +1194,7 @@ $('sig-page-next').onclick=()=>sigGoPage(1);
     if(stamp!==generation||!doc)return;
     if(!prev.ok){notice('באזור שנבחר לא נמצאה חתימה. נסו מסגרת צמודה יותר לחתימה.',true);return;}
     sigTarget={page:selection,box:prev.box,confident:false};
+    sigFullBox=box;$('sig-trim-only').checked=true;sigApplyTrim();
     $('signature-title').textContent='חתימה';
     $('signature-note').textContent='זה האזור שבחרתם. אפשר להעתיק אותו לכל מקום, להעביר או למחוק.';
     sigPreview(prev.png);

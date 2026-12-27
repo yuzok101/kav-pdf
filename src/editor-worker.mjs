@@ -4,11 +4,11 @@ import * as pdf from 'mupdf';
 import { getDocument,GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import fontRaw from './edit-font.ttf?inline';
-import { gate, LIMITS, Refusal, stop, render, replaceLine, replaceLineStyled, replaceAtGeometry, replaceFlattened, locateFullLine, locateWord, wordAt, pageLines, visual } from './engine.mjs';
+import { gate, LIMITS, Refusal, stop, render, stripDigitalSignature, hasDigitalSignature, replaceLine, replaceLineStyled, replaceAtGeometry, replaceFlattened, locateFullLine, locateWord, wordAt, pageLines, visual } from './engine.mjs';
 import { fontBytes, closestFont, latinCompanion } from './fonts.mjs';
 import { inventory,plainText } from './document-info.mjs';
 import { localSearch } from './search-local.mjs';
-import { signatureAt,signaturePreview,placeSignature } from './signature.mjs';
+import { signatureAt,signaturePreview,placeSignature,detectSignatures } from './signature.mjs';
 import { runOperation,imageDimensions } from './operations.mjs';
 GlobalWorkerOptions.workerSrc=pdfWorker;
 const font=Uint8Array.from(atob(fontRaw.split(',')[1]),c=>c.charCodeAt(0));
@@ -85,6 +85,12 @@ function targetFor(step,info){
  return {...step};
 }
 async function edit(bytes,steps,extra){
+ // Signed documents edit normally; the digital signature is removed
+ // from the edited copy so no broken signature remains.
+ const stripped=stripDigitalSignature(bytes);
+ const signatureRemoved=stripped.removed;
+ bytes=stripped.bytes;
+ if(extra?.length)extra=extra.map(b=>stripDigitalSignature(b).bytes);
  const n=approved(bytes);const info=await reader(bytes,true);if(info.length!==n)stop('output');
  if(!Array.isArray(steps)||steps.length<1||steps.length>4)stop('request');
  let working=bytes, ids=Array.from({length:n},(_,i)=>i), changes=[], affected=new Set();
@@ -126,7 +132,7 @@ async function edit(bytes,steps,extra){
      let result=await replaceAtGeometry(working,opts,reader);
      // Last resort, always works on a regular document: flatten the page.
      // Only a real signature / password protection may still refuse.
-     if(!result.ok&&!['signed','protected'].includes(result.reason))
+     if(!result.ok&&!['protected'].includes(result.reason))
        result=await replaceFlattened(working,opts,reader);
      return result;
    };
@@ -137,7 +143,7 @@ async function edit(bytes,steps,extra){
        const bytes=step.fontBytes??await fontBytes(chosenId);
        if(!bytes)return requestRefusal('missing-glyph',j);
        out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,step.sizeOverride??null,step.fallbackBytes??await fontBytes(latinCompanion(chosenId)));
-       if(!out.ok&&!['signed','protected'].includes(out.reason)){
+       if(!out.ok&&!['protected'].includes(out.reason)){
          const normT=t=>t.replace(/\s+/gu,'');
          const line=pageLines(working,hit).find(l=>normT(l.text)===normT(target.old)||normT(visual(l.text))===normT(target.old));
          if(line){target.geometry={box:line.box,size:line.size,mode:'line'};out=await geometryEdit();}
@@ -147,11 +153,11 @@ async function edit(bytes,steps,extra){
      out=target.geometry?await geometryEdit():{ok:false,reason:'not-found'};
    }else{
      out=await replaceLine(working,target.old,target.replacement,reader,hit);
-     if(!out.ok&&!target.geometry&&!['signed','protected'].includes(out.reason)){
+     if(!out.ok&&!target.geometry&&!['protected'].includes(out.reason)){
        const found=locateWord(working,hit,target.old);
        if(found)target.geometry={box:found.box,baseline:found.baseline,size:found.size,fontName:found.fontName,mode:'word'};
      }
-     if(!out.ok&&target.geometry&&!['signed','protected'].includes(out.reason))out=await geometryEdit();
+     if(!out.ok&&target.geometry&&!['protected'].includes(out.reason))out=await geometryEdit();
      else if(!out.ok&&out.reason==='missing-glyph'&&step.approveClosestFont){
        const bytes=await fontBytes(closestFont(out.fontName??''));
        if(bytes)out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,null,await fontBytes(latinCompanion(closestFont(''))));
@@ -207,7 +213,7 @@ async function edit(bytes,steps,extra){
  const added=ids.findIndex(id=>id&&typeof id==='object');
  const first=added>=0?added:ids.findIndex(id=>affected.has(id));const focus=first<0?0:first;
  const png=render(working,focus);
- return {ok:true,output:working,pages:publicPages(final),order:ids,changes,focus,png};
+ return {ok:true,output:working,pages:publicPages(final),order:ids,changes,focus,png,signatureRemoved};
 }
 function snapTarget(page,{x,y}){
  if(!page?.bounded||![x,y].every(Number.isFinite))return null;
@@ -224,8 +230,19 @@ self.onmessage=async({data:m})=>{
   if(m.type==='warm'){await reader(m.bytes);self.postMessage({id:m.id,ok:true});return;}
   let result;
   if(m.type==='inspect'){
-   const n=approved(m.bytes), p=await reader(m.bytes,true);if(p.length!==n)stop('output');
-   result={ok:true,pages:publicPages(p),png:render(m.bytes,0)};
+   let bytes=m.bytes,decrypted=false;
+   const probe=new pdf.PDFDocument(bytes);
+   try{
+    if(probe.needsPassword()){
+     if(!m.password||!probe.authenticatePassword(m.password))stop('protected');
+     const buf=probe.saveToBuffer({incremental:'no',garbage:2,compress:'yes',encrypt:'none'});
+     try{bytes=Uint8Array.from(buf.asUint8Array());}finally{buf.destroy();}
+     decrypted=true;
+    }
+   }finally{probe.destroy();}
+   const n=approved(bytes), p=await reader(bytes,true);if(p.length!==n)stop('output');
+   result={ok:true,pages:publicPages(p),png:render(bytes,0),signed:hasDigitalSignature(bytes),
+     ...(decrypted?{bytes}:{})};
   }else if(m.type==='page'){
    approved(m.bytes);result={ok:true,png:render(m.bytes,m.index)};
   }else if(m.type==='outline'){
@@ -258,8 +275,12 @@ self.onmessage=async({data:m})=>{
    if(hit.found){const prev=signaturePreview(m.bytes,m.index,hit.box);
      result=prev.ok?{ok:true,...hit,box:prev.box,png:prev.png}:requestRefusal(prev.reason);}
    else result={ok:true,...hit};
+  }else if(m.type==='signatures'){
+   approved(m.bytes);
+   const found=detectSignatures(m.bytes,m.index);
+   result=found.ok?{ok:true,candidates:found.candidates.filter(c=>c.confident)}:requestRefusal(found.reason);
   }else if(m.type==='signature-preview'){
-   approved(m.bytes);const prev=signaturePreview(m.bytes,m.index,m.box);
+   approved(m.bytes);const prev=signaturePreview(m.bytes,m.index,m.box,!!m.trimText);
    result=prev.ok?{ok:true,box:prev.box,png:prev.png}:requestRefusal(prev.reason);
   }else if(m.type==='lines'){
    approved(m.bytes);result={ok:true,lines:pageLines(m.bytes,m.index)};
@@ -271,7 +292,7 @@ self.onmessage=async({data:m})=>{
     if(s.geometry){targets.push(s);}else if(s.kind==='replace'||s.kind==='title'){const q=targetFor(s,p);if(q.ok===false){result={...q,index:i};break;}targets.push(q);}else targets.push(s);
    }result??={ok:true,steps:targets};
   }else stop('request');
-  self.postMessage({id:m.id,...result},[result.png?.buffer,result.output?.buffer].filter(Boolean));
+  self.postMessage({id:m.id,...result},[result.png?.buffer,result.output?.buffer,result.bytes?.buffer].filter(Boolean));
  }catch(e){self.postMessage({id:m.id,ok:false,reason:e instanceof Refusal?e.message:'unreadable'});}
 };
 

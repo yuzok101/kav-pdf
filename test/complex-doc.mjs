@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import * as pdf from 'mupdf';
 import {readFile,writeFile} from 'node:fs/promises';
-import {replaceAtGeometry,gate,Refusal} from '../src/engine.mjs';
+import {replaceAtGeometry,gate,Refusal,hasDigitalSignature,stripDigitalSignature} from '../src/engine.mjs';
 import {readPdfText} from './read-pdf.mjs';
 import {buildFragmentedFixture} from './make-fragmented-fixture.mjs';
 
@@ -98,13 +98,19 @@ assert.ok(!root.get('OCProperties').isNull(),'layers preserved');
 assert.ok(out.findPage(0).get('Annots').length>=3,'annotations preserved: '+out.findPage(0).get('Annots').length);
 out.destroy();
 
-// A real digital signature still blocks.
+// A real digital signature no longer blocks (Yoni): it opens, and the
+// signature is stripped from the edited copy.
 const signedBytes=decorate(await readFile(new URL('../fixtures/04-fragmented-official.pdf',import.meta.url)),{signed:true});
-assert.throws(()=>gate(new pdf.PDFDocument(signedBytes)),e=>e instanceof Refusal&&e.message==='signed');
-const blocked=await replaceAtGeometry(signedBytes,{
+assert.ok(gate(new pdf.PDFDocument(signedBytes))>=1,'signed opens');
+assert.equal(hasDigitalSignature(signedBytes),true,'signed detected');
+const stripped=stripDigitalSignature(signedBytes);
+assert.equal(stripped.removed,true,'signature removed');
+assert.equal(hasDigitalSignature(stripped.bytes),false,'unsigned after strip');
+const editedSigned=await replaceAtGeometry(stripped.bytes,{
   page:meta.page,box:meta.nameBox,baseline:meta.baseline,size:meta.size,
   oldText:meta.oldName,newText:meta.newName,fontBytes,fallbackBytes,
 },readPdfText);
-assert.equal(blocked.ok,false);assert.equal(blocked.reason,'signed');
+assert.equal(editedSigned.ok,true,'signed edit: '+editedSigned.reason);
+assert.equal(hasDigitalSignature(editedSigned.output),false,'edited output unsigned');
 
-console.log('PASS complex-doc: links/annotations/form/layers/stamp/ActualText edit fine and are preserved; signed still refused');
+console.log('PASS complex-doc: links/annotations/form/layers/stamp/ActualText edit fine and are preserved; signed opens, edits, signature stripped');

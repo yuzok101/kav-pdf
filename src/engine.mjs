@@ -15,29 +15,81 @@ const refKey=x=>x.isIndirect()?x.asIndirect():null;
 export function consume(buf){try{return Uint8Array.from(buf.asUint8Array());}finally{buf.destroy();}}
 export const SAFE= /^[^\p{Cc}\p{Cs}]{1,160}$/u;
 const PROTECTED_FIELDS=['ByteRange','Perms','DocMDP','FieldMDP'];
-// A word/line edit on a regular document is never refused. The ONLY gates
-// left here are password protection and a real digital signature.
-// Everything else an official document carries — links, annotations,
-// AcroForm, layers, ActualText, attachments, Form XObjects (stamps, logos,
-// signature pictures), active content, incremental updates, a file MuPDF
-// had to repair, many pages/objects — is preserved untouched by the exact
-// and geometry paths, or dropped only on the flattened fallback page.
+// A word/line edit on a regular document is never refused. Digital
+// signatures do not block opening or editing either (Yoni, 2026-12-27):
+// an empty signature field, a fake/invalid signature and a real signed
+// document all open; stripDigitalSignature removes the signature from
+// the edited copy so no broken signature remains. Owner-password
+// restrictions with an empty user password open normally. The only gate
+// left is a document that truly needs a password to read its content.
 export function gate(d){
-  const t=d.getTrailer(), root=t.get('Root');
-  if(d.needsPassword()||!t.get('Encrypt').isNull()) stop('protected');
+  if(d.needsPassword()) stop('protected');
   const p=d.countPages(); if(p<1) stop('unreadable');
+  return p;
+}
+function signatureInfo(d){
+  const root=d.getTrailer().get('Root');
+  let signed=false,emptyField=false;
   const seen=new Set();
   const walk=(o,depth)=>{
     if(depth>200)return;
-    const k=refKey(o); if(k!==null){if(seen.has(k))return;seen.add(k); o=o.resolve();}
+    // Never resolve streams: resolving an image/content stream corrupts
+    // it on save (XObject should be a stream).
+    if(o.isStream())return;
+    const k=refKey(o); if(k!==null){if(seen.has(k))return;seen.add(k); o=o.resolve(); if(o.isStream())return;}
     if(o.isDictionary()){
       const type=o.get('Type').asName(), ft=o.get('FT').asName();
-      if(type==='Sig'||PROTECTED_FIELDS.some(x=>!o.get(x).isNull())||(ft==='Sig'&&!o.get('V').isNull()))stop('signed');
+      if(type==='Sig'||PROTECTED_FIELDS.some(x=>!o.get(x).isNull()))signed=true;
+      if(ft==='Sig'){if(o.get('V').isNull())emptyField=true;else signed=true;}
       o.forEach((v,k)=>{if(k!=='Parent')walk(v,depth+1);});
     }else if(o.isArray()){o.forEach(v=>walk(v,depth+1));}
   };
   walk(root,0);
-  return p;
+  return {signed,emptyField};
+}
+export function hasDigitalSignature(bytes){
+  const d=new pdf.PDFDocument(bytes);
+  try{return signatureInfo(d).signed;}finally{d.destroy();}
+}
+// Remove every digital signature (and empty signature field) so the
+// edited copy carries no invalid signature. Visible page content,
+// including a signature picture, stays.
+export function stripDigitalSignature(bytes){
+  const d=new pdf.PDFDocument(bytes);
+  try{
+    if(d.needsPassword())stop('protected');
+    const info=signatureInfo(d);
+    if(!info.signed&&!info.emptyField)return {bytes,removed:false};
+    const root=d.getTrailer().get('Root');
+    root.delete('Perms');
+    const resolveSafe=o=>o.isNull()?o:o.resolve();
+    const isSigField=o=>{
+      const r=resolveSafe(o);
+      if(!r.isDictionary())return false;
+      if(r.get('FT').asName()==='Sig')return true;
+      const parent=resolveSafe(r.get('Parent'));
+      return parent.isDictionary()&&parent.get('FT').asName()==='Sig';
+    };
+    const acro=root.get('AcroForm').isNull()?root.get('AcroForm'):root.get('AcroForm').resolve();
+    if(acro.isDictionary()){
+      acro.delete('SigFlags');
+      const fields=acro.get('Fields').isNull()?acro.get('Fields'):acro.get('Fields').resolve();
+      if(fields.isArray()){
+        const kept=d.newArray();
+        fields.forEach(f=>{if(!isSigField(f))kept.push(f);});
+        if(kept.length)acro.put('Fields',kept);else root.delete('AcroForm');
+      }
+    }
+    for(let i=0;i<d.countPages();i++){
+      const page=d.findPage(i),annotsRaw=page.get('Annots'),annots=annotsRaw.isNull()?annotsRaw:annotsRaw.resolve();
+      if(!annots.isArray())continue;
+      const kept=d.newArray();
+      annots.forEach(a=>{if(!isSigField(a))kept.push(a);});
+      if(kept.length)page.put('Annots',kept);else page.delete('Annots');
+    }
+    const out=consume(d.saveToBuffer({incremental:'no',garbage:4,compress:'yes'}));
+    return {bytes:out,removed:info.signed};
+  }finally{d.destroy();}
 }
 // PDF content lexer for ordinary page streams. Byte offsets are preserved; unsupported
 // constructs fail closed. Tokenizer never treats text in strings/comments as operators.

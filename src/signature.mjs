@@ -139,7 +139,7 @@ export function signatureAt(input,pageIndex,x,y){
 
 // High-resolution crop of a page area with the paper colour made
 // transparent. Returns an RGBA pixmap plus the trimmed box in points.
-function extractCrop(input,pageIndex,box){
+function extractCrop(input,pageIndex,box,trimText=false){
   const d=new pdf.PDFDocument(input);
   let page,pix;
   try{
@@ -175,6 +175,31 @@ function extractCrop(input,pageIndex,box){
       if(alpha>12){if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;}
     }
     if(maxX<0)stop('placement'); // blank area: nothing to copy
+    if(trimText){
+      // "Only the signature, without the text under it": find a clear
+      // empty band in the lower part; ink below it is the name/title
+      // text, so cut there. No clear band -> keep the whole box.
+      const rowInk=new Array(h).fill(0);
+      for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(out[(y*w+x)*4+3]>12)rowInk[y]++;
+      const total=rowInk.reduce((a,b)=>a+b,0);
+      let best=null,gapStart=-1;
+      for(let y=minY;y<=maxY;y++){
+        if(rowInk[y]===0){if(gapStart<0)gapStart=y;}
+        else{
+          if(gapStart>=0){
+            const gap=y-gapStart,below=rowInk.slice(y,maxY+1).reduce((a,b)=>a+b,0);
+            if(gap>=Math.max(6,h*.06)&&gapStart>minY+h*.25&&below<total*.45)
+              if(!best||gap>best.gap)best={cut:gapStart,gap};
+            gapStart=-1;
+          }
+        }
+      }
+      if(best&&best.cut>minY+4)maxY=best.cut-1;
+      // Re-trim horizontal bounds for the kept part.
+      minX=w;maxX=-1;
+      for(let y=minY;y<=maxY;y++)for(let x=0;x<w;x++)
+        if(out[(y*w+x)*4+3]>12){if(x<minX)minX=x;if(x>maxX)maxX=x;}
+    }
     // Trim transparent borders, keeping the box honest in points.
     const trim=[crop[0]+minX/scale,crop[1]+minY/scale,
                 crop[0]+(maxX+1)/scale,crop[1]+(maxY+1)/scale];
@@ -190,10 +215,10 @@ function extractCrop(input,pageIndex,box){
   }finally{pix?.destroy();page?.destroy();d.destroy();}
 }
 
-export function signaturePreview(input,pageIndex,box){
+export function signaturePreview(input,pageIndex,box,trimText=false){
   let crop;
   try{
-    crop=extractCrop(input,pageIndex,box);
+    crop=extractCrop(input,pageIndex,box,trimText);
     return {ok:true,box:crop.box,png:Uint8Array.from(crop.pixmap.asPNG())};
   }catch(e){return {ok:false,reason:e instanceof Refusal?e.message:'unreadable'};}
   finally{crop?.pixmap.destroy();}
@@ -220,7 +245,12 @@ function append(d,p,renderable,matrix){
 
 // mode: 'copy' | 'move' | 'delete'. dstBox is where the copy lands
 // (same size as the source unless the user resized it while dragging).
-export async function placeSignature(input,opts,readLogicalPages){
+async function placeSignatureOnce(input,opts,readLogicalPages,lineArt){
+  // lineArt: 'covered' removes only strokes fully inside the box, so a
+  // footer rule or frame line merely touching the signature box survives.
+  // 'touched' is the fallback for strokes spilling out of a manual box;
+  // its verification allows ink to disappear outside the box (that is
+  // what removing a touched stroke does) but never new ink to appear.
   let src,d,out,crop,pageObj,img;
   try{
     const {mode,srcPage,srcBox,dstPage,dstBox}=opts??{};
@@ -251,7 +281,7 @@ export async function placeSignature(input,opts,readLogicalPages){
       annot.setRect(srcClamped);
       pageObj.applyRedactions(false,
         pdf.PDFPage.REDACT_IMAGE_PIXELS,
-        pdf.PDFPage.REDACT_LINE_ART_REMOVE_IF_TOUCHED,
+        lineArt==='touched'?pdf.PDFPage.REDACT_LINE_ART_REMOVE_IF_TOUCHED:pdf.PDFPage.REDACT_LINE_ART_REMOVE_IF_COVERED,
         pdf.PDFPage.REDACT_TEXT_NONE);
       pageObj.destroy();pageObj=null;
     }
@@ -296,17 +326,29 @@ export async function placeSignature(input,opts,readLogicalPages){
         const k=j/3,x=k%a.w+a.x,y=Math.floor(k/a.w)+a.y;
         const inside=boxes.some(box=>x>=Math.floor(box[0])-2&&x<=Math.ceil(box[2])+2&&
                                      y>=Math.floor(box[1])-2&&y<=Math.ceil(box[3])+2);
-        if(!inside)stop('outside-change');
+        if(!inside){
+          const lightened=b.p[j]>=a.p[j]-2&&b.p[j+1]>=a.p[j+1]-2&&b.p[j+2]>=a.p[j+2]-2;
+          if(!(lineArt==='touched'&&mode!=='copy'&&lightened))stop('outside-change');
+          continue;
+        }
         if(mode!=='delete'&&i===dstPage&&x>=dstClamped[0]-2&&x<=dstClamped[2]+2&&
            y>=dstClamped[1]-2&&y<=dstClamped[3]+2)changedDst++;
         if(mode!=='copy'&&i===srcPage&&x>=srcClamped[0]-2&&x<=srcClamped[2]+2&&
            y>=srcClamped[1]-2&&y<=srcClamped[3]+2)changedSrc++;
       }
     }
-    if(mode!=='delete'&&changedDst<20)stop('render');
-    if(mode!=='copy'&&changedSrc<20)stop('render');
+    if(mode!=='delete'&&changedDst<5)stop('render');
+    if(mode!=='copy'&&changedSrc<5)stop('render');
     return {ok:true,output,pages:n,page:dstPage,box:dstClamped,srcBox:srcClamped,
             kind:'signature-'+mode,changedPixels:changedDst+changedSrc};
   }catch(e){return {ok:false,reason:e instanceof Refusal?e.message:'unreadable'};}
   finally{pageObj?.destroy();img?.destroy();crop?.pixmap.destroy();out?.destroy();d?.destroy();src?.destroy();}
+}
+
+export async function placeSignature(input,opts,readLogicalPages){
+  const first=await placeSignatureOnce(input,opts,readLogicalPages,'covered');
+  if(first.ok||opts?.mode==='copy')return first;
+  if(!['outside-change','render'].includes(first.reason))return first;
+  const second=await placeSignatureOnce(input,opts,readLogicalPages,'touched');
+  return second.ok?second:first;
 }

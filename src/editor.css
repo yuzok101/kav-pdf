@@ -231,3 +231,20 @@ body.approving .paper-canvas{max-height:calc(100dvh - 300px)}
  .page-side{width:44px;min-height:88px}
  .paper-canvas{padding-inline:50px}
 }
+
+#signature-btn{min-height:48px;font-weight:700}
+.sig-choice{position:absolute;z-index:6;border:3px dashed #b7361c;border-radius:.5rem;background:#ffda4033;cursor:pointer;padding:0;min-width:44px;min-height:44px}
+.sig-choice span{position:absolute;top:-1.6rem;inset-inline-start:0;background:#b7361c;color:#fff;font-weight:700;border-radius:.5rem;padding:.15rem .6rem;white-space:nowrap}
+
+.sig-trim{gap:.6rem;flex-wrap:wrap;margin:.4rem 0}
+.sig-trim label{display:flex;align-items:center;gap:.4rem;min-height:44px;font-weight:600}
+.sig-trim input{width:1.3rem;height:1.3rem}
+/* Hamburger drawer: secondary options in one clean side menu. */
+#more-work{margin:0}
+#more-work>summary{list-style:none;cursor:pointer;font-size:1.5rem;line-height:1;min-width:52px;min-height:48px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:.7rem;background:var(--surface,#fff)}
+#more-work>summary::-webkit-details-marker{display:none}
+#more-work[open]{position:fixed;inset-inline-start:0;top:0;bottom:0;width:min(24rem,94vw);overflow:auto;z-index:40;background:#fff;box-shadow:0 0 40px #0005;padding:0 1rem 2rem}
+#more-work[open]>summary{position:sticky;top:0;background:#fff;z-index:2;margin:.6rem 0}
+#more-work[open] button{min-height:48px}
+#more-work[open] .actions{flex-wrap:wrap}
+#more-work[open] .sig-tools button,#more-work[open] .history-bar button{flex:1 1 100%}

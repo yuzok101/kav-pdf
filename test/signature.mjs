@@ -176,4 +176,48 @@ assert.ok(darkIn(manual.output,1,[80,120,290,215])>200,'manual landed');
 const before=(await reader(bytes)).join('|'),after=(await reader(copied.output)).join('|');
 assert.equal(after,before,'text unchanged');
 
-console.log('PASS signature: detect image+vector, logo rejected, copy same/other page resized, move, delete, manual area, transparent preview, text unchanged');
+// Regression (Yoni, 2026-12-27): two identical signatures, deleting the
+// right one failed with "outside-change". Cause: a long footer rule
+// touching the signature box was removed whole by touched line-art
+// redaction, changing pixels far outside the box. Deleting a copy and
+// then the original must work and the rule must survive.
+{
+  const doc=new pdf.PDFDocument();const res=doc.newDictionary(),xo=doc.newDictionary();
+  xo.put('Sig',doc.addImage(new pdf.Image(scribblePixmap(420,150,[20,30,120]))));
+  res.put('XObject',xo);
+  const box=[70,600,250,664],dst=[330,600,510,664];
+  let c=`q ${box[2]-box[0]} 0 0 ${box[3]-box[1]} ${box[0]} ${H-box[3]} cm /Sig Do Q\n`;
+  c+=`q 0 0 0 RG 1.5 w 40 ${H-660} m 555 ${H-660} l S 40 ${H-700} m 555 ${H-700} l S Q\n`;
+  doc.insertPage(-1,doc.addPage([0,0,W,H],0,res,c));
+  const ruleDoc=Uint8Array.from(doc.saveToBuffer({incremental:'no',garbage:2,compress:'yes'}).asUint8Array());
+  doc.destroy();
+  const ruleDark=b=>darkIn(b,0,[260,655,320,666]); // rule segment between the signatures
+  assert.ok(ruleDark(ruleDoc)>50,'footer rule present');
+  const cp=await placeSignature(ruleDoc,{mode:'copy',srcPage:0,srcBox:box,dstPage:0,dstBox:dst},reader);
+  assert.equal(cp.ok,true,'copy over rule: '+cp.reason);
+  const delCopy=await placeSignature(cp.output,{mode:'delete',srcPage:0,srcBox:dst,dstPage:0,dstBox:dst},reader);
+  assert.equal(delCopy.ok,true,'delete copy (right): '+delCopy.reason);
+  assert.ok(darkIn(delCopy.output,0,[dst[0],dst[1],dst[2],655])<40,'copy gone');
+  assert.ok(darkIn(delCopy.output,0,[box[0],box[1],box[2],655])>300,'original stays after copy delete');
+  assert.ok(ruleDark(delCopy.output)>50,'footer rule survives copy delete');
+  const delOrig=await placeSignature(delCopy.output,{mode:'delete',srcPage:0,srcBox:box,dstPage:0,dstBox:box},reader);
+  assert.equal(delOrig.ok,true,'delete original after copy: '+delOrig.reason);
+  assert.ok(darkIn(delOrig.output,0,[box[0],box[1],box[2],655])<40,'original gone');
+  assert.ok(ruleDark(delOrig.output)>50,'footer rule survives original delete');
+  await writeFile(out+'/signature-delete-both.png',render(delOrig.output,0));
+  await writeFile(out+'/signature-rule-fixture.pdf',ruleDoc);
+}
+
+// "Only the signature, without the text under it": a box that also
+// covers the name line below trims to the signature ink alone.
+{
+  const wide=[70,600,535,715];
+  const withText=signaturePreview(bytes,0,wide,false);
+  const only=signaturePreview(bytes,0,wide,true);
+  assert.ok(withText.ok&&only.ok,'trim previews');
+  assert.ok(withText.box[3]>690,'with text includes name line: '+withText.box);
+  assert.ok(only.box[3]<680,'only signature excludes name line: '+only.box);
+  const cp=await placeSignature(bytes,{mode:'copy',srcPage:0,srcBox:only.box,dstPage:0,dstBox:[330,380,330+(only.box[2]-only.box[0]),380+(only.box[3]-only.box[1])]},reader);
+  assert.equal(cp.ok,true,'copy only signature: '+cp.reason);
+}
+console.log('PASS signature: detect image+vector, logo rejected, copy same/other page resized, move, delete, manual area, transparent preview, text unchanged, copy-then-delete-both over footer rule');
