@@ -43,3 +43,105 @@
  .inventory-entry{margin-block:.6rem}
  .docbar .actions button{min-height:48px}
 }
+
+/* 2026-12-27 simple redesign: the document is the screen.
+   One big action to open, click a word/line to change it, one toolbar.
+   Everything else lives behind a single "עוד אפשרויות". */
+html,body{overflow-x:hidden}
+.mast{min-height:52px}
+.glyph{width:2.1rem;height:2.1rem;border-radius:.6rem;font-size:1.1rem}
+main{width:min(100% - 1.6rem,1100px)}
+.notice{margin:.6rem 0;padding:.5rem .8rem;min-height:0;font-size:.92rem}
+
+/* Opening: short title, one big button, small demo/drag, one more-menu. */
+.welcome{display:block;text-align:center;margin:clamp(1.2rem,6vh,4rem) auto .8rem;padding:clamp(1.4rem,4vw,2.6rem) 1.2rem;max-width:44rem}
+.welcome h1{font-size:clamp(2rem,6vw,3.2rem);letter-spacing:-.03em;margin-bottom:.4rem}
+.welcome .lead{margin-inline:auto;font-size:1.05rem}
+#choose{display:block;margin:1.4rem auto .8rem;width:min(100%,26rem);min-height:64px;font-size:1.35rem;border-radius:1rem;padding:1rem 1.5rem}
+.opening-small{display:flex;align-items:center;justify-content:center;gap:.8rem;flex-wrap:wrap}
+.opening-small #demo{padding:.5rem 1rem;border-radius:.7rem;min-height:44px}
+.opening-small .drop{margin:0;border:0;padding:.4rem;width:auto;color:var(--muted)}
+.more{border-top:0;margin-top:1.1rem;text-align:start}
+.more>summary{text-align:center;color:var(--muted);font-weight:700;min-height:44px;padding:.6rem}
+.more .panel{margin-top:.6rem}
+#more-opening .inventory-entry{margin-block:.6rem}
+
+/* Work: sticky simple toolbar, document fills the screen. */
+.docbar{position:sticky;top:0;z-index:6;background:#f1f4ef;padding:.55rem .1rem;margin:0;gap:.6rem;flex-wrap:wrap}
+.doc-meta{min-width:0;flex:1 1 10rem}
+#doc-title{font-size:1rem;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#doc-summary{margin:0;font-size:.8rem}
+.toolbar{flex-wrap:nowrap;gap:.4rem}
+.toolbar button{min-height:48px;padding:.55rem .9rem;border-radius:.7rem}
+.toolbar #download{font-size:1.05rem;padding-inline:1.4rem}
+.toolbar .small-btn{font-size:.85rem;padding-inline:.6rem}
+.mobile-nav{display:none!important}
+#more-work{margin-top:.2rem}
+#more-work>summary{text-align:start;padding:.45rem .2rem;min-height:44px}
+.desk{display:block}
+.viewer{padding:0;background:transparent;border:0}
+.viewer-head{gap:.4rem}
+.click-hint{margin:.3rem 0;font-size:1rem}
+.zoom-bar button{min-width:48px;min-height:44px;padding:.4rem .6rem}
+.page-nav{display:flex;align-items:center;gap:.45rem;margin:.35rem 0}
+.page-nav>button{min-height:44px;padding:.4rem .8rem;border-radius:2rem}
+#page-list{display:flex;gap:.35rem;margin:0;padding:.15rem;overflow-x:auto;flex:1;scrollbar-width:thin}
+#page-list li{flex:0 0 auto}
+#page-list button{width:auto;border-radius:2rem;padding:.45rem .95rem;min-height:44px;white-space:nowrap}
+#page-list .sub{display:none}
+#view-status{margin:0;white-space:nowrap}
+.paper-canvas{max-height:calc(100dvh - 235px);min-height:min(62dvh,34rem);padding:.6rem;border-radius:.8rem}
+#paper-inner{width:min(var(--page-zoom),100%)}
+.paper-canvas:has(.zoom125),.paper-canvas:has(.zoom150),.paper-canvas:has(.zoom200){overflow:auto}
+#paper-inner.zoom125{width:125%}#paper-inner.zoom150{width:150%}#paper-inner.zoom200{width:200%}
+#paper-inner.zoom75{width:75%}
+#paper-highlight rect{fill:#ffda4066;stroke:#b7361c;stroke-width:2.4}
+
+/* Proposal: one short card above the document. */
+.proposal{margin:.6rem 0;padding:.9rem 1rem}
+.proposal h2{font-size:1.15rem}
+#plan-list{margin:.3rem 0 .6rem}
+.compare-bar select{width:auto;max-width:14rem}
+.compare-bar label{margin:0}
+.compare-modes button{min-height:44px;padding:.4rem .8rem}
+#commit{min-height:54px;font-size:1.1rem;padding:.7rem 1.6rem;border-radius:.8rem}
+#prepare{min-height:52px;font-size:1.05rem;padding:.65rem 1.4rem;border-radius:.8rem}
+
+/* Word/line edit: bottom sheet, big targets, line stays visible above it. */
+#word-dialog{position:fixed;inset-inline:0;bottom:0;top:auto;margin:0 auto;width:min(30rem,100% - 1rem);max-height:86dvh;overflow:auto;border-radius:1.1rem 1.1rem 0 0;padding:1.1rem 1.1rem calc(1rem + env(safe-area-inset-bottom))}
+#word-dialog h2{font-size:1.2rem}
+#word-text{font-size:1.2rem;min-height:56px;padding:.7rem .9rem}
+.word-mode button{min-height:48px;padding:.5rem 1.1rem;border-radius:2rem}
+.word-style{display:grid;grid-template-columns:1fr 1fr;gap:.6rem}
+.word-actions button{min-height:54px;flex:1;font-size:1.05rem;border-radius:.8rem}
+footer{padding:1rem .2rem 1.6rem;text-align:center}
+
+@media(max-width:770px){
+ main{width:calc(100% - 1rem)}
+ .welcome{margin-top:1rem;padding:1.4rem .9rem}
+ #choose{min-height:68px}
+ .docbar{gap:.35rem}
+ .doc-meta{flex-basis:100%}
+ #doc-summary{display:none}
+ .toolbar{width:100%}
+ .toolbar button{flex:1;min-height:52px;padding-inline:.4rem}
+ .toolbar #download{flex:1.4}
+ .paper-canvas{max-height:calc(100dvh - 265px);min-height:52dvh;padding:.35rem}
+ .click-hint{font-size:.95rem}
+ #view-status{display:none}
+ .compare{gap:.35rem}
+ .word-style{grid-template-columns:1fr 1fr}
+ .actions button{min-height:48px}
+}
+#doc-title:focus,#display-title:focus,#proposal-title:focus,#comparison-title:focus,#instruct-title:focus,#pages-title:focus{outline:none}
+:root{--paper-max-h:calc(100dvh - 260px)}
+#paper-inner{width:min(var(--page-zoom),calc(var(--paper-max-h)*var(--page-aspect,.707)))}
+#paper-inner.zoom125{width:125%}#paper-inner.zoom150{width:150%}#paper-inner.zoom200{width:200%}#paper-inner.zoom75{width:75%}
+@media(max-width:770px){:root{--paper-max-h:calc(100dvh - 300px)}}
+#word-dialog{background:#fff}
+@media(max-width:770px){
+ .toolbar{width:100%;min-width:0}
+ .toolbar button{flex:1 1 0;min-width:0}
+ .opening-small #demo{width:auto}
+}
+@media(max-width:770px){.docbar .actions{max-width:none;flex-shrink:1}}

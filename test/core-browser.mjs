@@ -16,6 +16,9 @@ try{
  await p.goto(`http://127.0.0.1:${s.address().port}`);await p.waitForFunction(()=>!document.querySelector('#demo').disabled);
  assert.equal(await p.locator('html').getAttribute('data-editor-phase'),'1.0');const warm=requests.length;await ctx.setOffline(true);
  await p.locator('#demo').click();await p.locator('#work').waitFor({state:'visible'});
+ assert.equal(await p.locator('.steps').count(),0,'no steps on the simple screen');
+ assert(await p.locator('#download').isVisible(),'download lives in the toolbar');
+ await p.locator('#more-work > summary').click();
  for(const id of ['search-panel','outline-panel','device-draft','document-tools','page-cw','page-ccw','share','entry-report'])assert(await p.locator('#'+id).isHidden(),id);
  for(const kind of ['stamp','rotate','blank','duplicate'])assert.equal(await p.locator(`option[value="${kind}"]`).count(),0,kind);
  const ask=async text=>{await p.locator('#instruction').fill(text);await p.locator('#interpret').click();};

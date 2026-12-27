@@ -203,7 +203,7 @@ async function refreshDeviceDraft(){
 }
 function showDocumentUI(){
  $('opening').hidden=true;entryEpoch++;$('entry-report').hidden=true;$('device-draft').hidden=true;$('entry-inventory').replaceChildren();$('work').hidden=false;document.querySelector('.mobile-nav').hidden=false;
- $('file-label').textContent=doc.name;mobile('instruct',false);refresh();
+ $('file-label').textContent=doc.name;mobile('display',false);refresh();
 }
 function checkedDraftShape(r,nb,nw){
  if(!Array.isArray(r.ids)||r.ids.length!==nw)return false;
@@ -286,6 +286,7 @@ function statusUI(){
  $('share-confirm').hidden=!advanced||!supportsShare||!sameDownload||lastDownload?.confirmed;
  $('share').hidden=!advanced||!supportsShare;$('share').disabled=$('download').disabled||!sameDownload||!lastDownload?.confirmed;
  for(const key of pageActionKeys)$(key).disabled=!doc||!!phase||showSource;
+ $('page-prev').disabled=!doc||selection<=0;$('page-next').disabled=!doc||selection>=doc.pages.length-1;
  if(doc){$('page-up').disabled||=selection===0;$('page-down').disabled||=selection>=doc.pages.length-1;$('page-omit').disabled||=doc.pages.length<=1;}
 }
 function query(type,extra={},ms=19000){
@@ -321,7 +322,7 @@ function clarify(text,error=true){
 }
 function clearDoc(){
  generation++;viewEpoch++;resetSearch(true);cleanProposal();doc=base=null;lastDownload=null;back=[];forward=[];historyLimit=false;documentId=deviceVersion=savedDoc=null;selection=0;zoom=100;$('paper-inner').className='';$('zoom-value').textContent='100%';showSource=false;dirtyDownloaded=false;
- clearTools();$('document-tools').open=false;$('outline-panel').open=false;$('work').hidden=true;$('opening').hidden=false;$('entry-report').hidden=false;$('device-draft').hidden=false;$('file').value='';$('instruction').value='';$('old').value='';$('replacement').value='';$('new-text').value='';$('download-name').value='מסמך ערוך';$('file-label').textContent='';$('doc-summary').textContent='';$('page-list').replaceChildren();$('manual-page').replaceChildren();$('change-list').replaceChildren();$('clarification').hidden=true;$('question').textContent='';picture('paper',null);statusUI();
+ clearTools();$('document-tools').open=false;$('outline-panel').open=false;$('more-work').open=false;$('more-opening').open=false;$('work').hidden=true;$('opening').hidden=false;$('entry-report').hidden=false;$('device-draft').hidden=false;$('file').value='';$('instruction').value='';$('old').value='';$('replacement').value='';$('new-text').value='';$('download-name').value='מסמך ערוך';$('file-label').textContent='';$('doc-summary').textContent='';$('page-list').replaceChildren();$('manual-page').replaceChildren();$('change-list').replaceChildren();$('clarification').hidden=true;$('question').textContent='';picture('paper',null);statusUI();
 }
 async function openFile(f){
  if(!f||!ready||phase||doc)return;
@@ -341,6 +342,7 @@ function labelIndex(i){return `עמוד ${i+1}`;}
 function refresh(){
  if(!doc)return;resetSearch();clearTools();selection=Math.min(selection,doc.pages.length-1);const n=doc.pages.length;
  $('doc-summary').textContent=`${n} ${n===1?'עמוד':'עמודים'} · ${doc===base?'המקור ללא שינויים':'טיוטה שנבדקה'}`;
+ document.documentElement.style.setProperty('--page-aspect',String(doc.pages[selection].width/doc.pages[selection].height));
  $('page-list').replaceChildren();$('manual-page').replaceChildren();
  doc.pages.forEach((p,i)=>{
   const li=node('li'),b=node('button',labelIndex(i),'secondary');b.type='button';if(i===selection)b.setAttribute('aria-current','true');
@@ -355,6 +357,7 @@ function refresh(){
 }
 async function showPage(){
  if(!doc)return;clearText();statusUI();const tick=++viewEpoch, selected=doc.ids[selection], where=showSource?base:doc,index=showSource?where.ids.findIndex(x=>x.key===selected.key):selection;
+ document.documentElement.style.setProperty('--page-aspect',String(doc.pages[selection].width/doc.pages[selection].height));
  $('source-toggle').setAttribute('aria-pressed',String(showSource));$('source-toggle').textContent=showSource?'חזרה לטיוטה':'מקור';
  picture('paper',null);highlightPaper();
  if(index<0){$('view-status').textContent='לעמוד שנוסף אין תצוגה במסמך המקורי.';return;}
@@ -586,7 +589,7 @@ function commit(){
  while(back.length>HISTORY_STEPS||historyBytes([base,candidate,...back.map(x=>x.snapshot)])>HISTORY_BYTES){back.shift();historyLimit=true;}
  doc=candidate;generation++;showSource=false;cleanProposal();refresh();showPage();
  notice(`השינוי אושר. אפשר לבטל אותו או להוריד עותק שנבדק.${branch?' פעולה חדשה בוצעה; אי אפשר עוד לחדש את מה שבוטל.':''}`);
- $('export-title').setAttribute('tabindex','-1');$('export-title').focus();
+ $('download').focus();
 }
 function history(which){
  const from=which==='undo'?back:forward,to=which==='undo'?forward:back;
@@ -628,6 +631,8 @@ $('close').onclick=()=>{if(!doc||phase)return;const close=()=>{clearDoc();notice
 $('reset').onclick=()=>{if(!doc||doc===base||phase)return;confirmAction('חזרה למקור תסיר את טיוטת העבודה ואת צעדי הביטול והחזרה.',()=>{doc=base;back=[];forward=[];historyLimit=false;generation++;showSource=false;cleanProposal();refresh();showPage();notice('גרסת העבודה חזרה למקור. קבצים שכבר הורדו לא השתנו.');$('doc-title').focus();});};
 for(const key of ['instruct','display','pages'])$('nav-'+key).onclick=()=>mobile(key);
 $('source-toggle').onclick=()=>{showSource=!showSource;showPage();};
+$('page-prev').onclick=()=>q('#page-list button')[selection-1]?.click();
+$('page-next').onclick=()=>q('#page-list button')[selection+1]?.click();
 const levels=[75,100,125,150,200];function changeZoom(delta){zoom=levels[Math.min(levels.length-1,Math.max(0,levels.indexOf(zoom)+delta))];$('paper-inner').className=`zoom${zoom}`;$('zoom-value').textContent=`${zoom}%`;}
 $('zoom-in').onclick=()=>changeZoom(1);$('zoom-out').onclick=()=>changeZoom(-1);
 for(const b of q('[data-example]'))b.onclick=()=>{$('instruction').value=b.dataset.example;cleanProposal();$('instruction').focus();};
@@ -669,7 +674,7 @@ $('search-edit').onsubmit=e=>{e.preventDefault();const s=searchState,replacement
 $('search-replacement').addEventListener('input',changedInput);
 $('revise').onclick=()=>{$('clarification').hidden=true;$('instruction').focus();};
 $('merge-files').onchange=mergePick;
-$('prepare').onclick=prepare;$('discard').onclick=()=>{if(phase)return;const origin=proposal?.origin;cleanProposal();notice('ההצעה בוטלה. הטיוטה הקודמת לא השתנתה.');const trigger=origin?$(origin):null;if(trigger&&!trigger.disabled&&trigger.getClientRects().length)trigger.focus();else (origin?.startsWith('page-')?$('display-title'):$('instruct-title')).focus();};
+$('prepare').onclick=prepare;$('discard').onclick=()=>{if(phase)return;const origin=proposal?.origin;cleanProposal();notice('ההצעה בוטלה. הטיוטה הקודמת לא השתנתה.');const trigger=origin?$(origin):null;if(trigger&&!trigger.disabled&&trigger.getClientRects().length)trigger.focus();else $('display-title').focus();};
 $('compare-page').onchange=e=>compare(e.target.value);
 $('tune').onclick=()=>{pending=null;comparisonEpoch++;$('commit').disabled=true;$('comparison').hidden=true;$('placements').hidden=false;$('proposal-actions').hidden=false;$('merge-box').hidden=!proposal?.steps.some(s=>s.kind==='merge');picture('before',null);picture('after',null);notice('חזרתם להצעה. יש ליצור תצוגה מעודכנת ולאשר מחדש.');$('proposal-title').focus();};
 $('commit').onclick=commit;$('undo').onclick=()=>history('undo');$('redo').onclick=()=>history('redo');
@@ -712,18 +717,40 @@ function logicalWordAndLine(hit){
   }
   return null;
 }
-async function openWordEdit(hit){
+function markSelection(box){
+ const el=$('paper-highlight');el.replaceChildren();el.setAttribute('hidden','');
+ if(!doc||!box)return;
+ const p=doc.pages[selection];
+ el.setAttribute('viewBox',`0 0 ${p.width} ${p.height}`);
+ const marker=document.createElementNS('http://www.w3.org/2000/svg','rect');
+ const pad=2;
+ for(const [k,v] of Object.entries({x:Math.max(0,box[0]-pad),y:Math.max(0,box[1]-pad),width:box[2]-box[0]+pad*2,height:box[3]-box[1]+pad*2,rx:2}))marker.setAttribute(k,v);
+ el.append(marker);el.removeAttribute('hidden');
+}
+function wordMode(mode){
+ if(!wordTarget)return;
+ wordTarget.mode=mode;
+ const line=mode==='line';
+ $('word-title').textContent=line?'שינוי שורה':'שינוי מילה';
+ $('word-text-label').textContent=line?'השורה החדשה':'המילה החדשה';
+ $('word-text').value=line?wordTarget.line:wordTarget.word;
+ $('word-line-btn').hidden=line;$('word-word-btn').hidden=!line;
+ markSelection(line?wordTarget.lineBox:wordTarget.box);
+ $('word-text').focus();$('word-text').select();
+}
+async function openWordEdit(hit,mode='word'){
   const matched=logicalWordAndLine(hit);
-  if(!matched){notice('לא הצלחנו לזהות את המילה בוודאות, אז לא ניחשנו. אפשר לכתוב הוראה בעברית או לבחור שורה מהרשימה.',true);return;}
-  wordTarget={...matched,page:selection,size:hit.size};
+  if(!matched){notice('לא הצלחנו לזהות את המילה בוודאות, אז לא ניחשנו. אפשר לכתוב הוראה בעברית ב״עוד אפשרויות״ או לבחור שורה מהרשימה.',true);return;}
+  wordTarget={...matched,page:selection,size:hit.size,box:hit.box,lineBox:hit.lineBox,mode};
   $('word-line').textContent=`בשורה: ${matched.line}`;
-  $('word-text').value=matched.word;
   $('word-font').value='original';
   $('word-size').value='';
   $('word-size').placeholder=`כמו המקור (${Math.round(hit.size*10)/10})`;
   $('word-dialog').showModal();
-  $('word-text').focus();$('word-text').select();
+  wordMode(mode);
 }
+$('word-line-btn').onclick=()=>wordMode('line');
+$('word-word-btn').onclick=()=>wordMode('word');
 $('paper-inner').addEventListener('click',async e=>{
   if(!doc||phase||showSource||$('paper').hidden)return;
   const rect=$('paper').getBoundingClientRect();if(!rect.width)return;
@@ -732,16 +759,17 @@ $('paper-inner').addEventListener('click',async e=>{
   const stamp=generation;
   const r=await query('word',{bytes:doc.bytes,index:selection,x,y},12000);
   if(stamp!==generation||!doc)return;
-  if(!r.ok){notice('לא נמצאה מילה קריאה במקום הזה. אפשר ללחוץ על מילה אחרת או לכתוב הוראה בעברית.',true);return;}
+  if(!r.ok){notice('לא נמצאה מילה קריאה במקום הזה. אפשר ללחוץ על מילה אחרת.',true);return;}
   openWordEdit(r);
 });
-$('word-cancel').onclick=()=>$('word-dialog').close();
+$('word-cancel').onclick=()=>{$('word-dialog').close();markSelection(null);};
 $('word-form').addEventListener('submit',async e=>{
   e.preventDefault();
   if(!wordTarget)return;
   const next=$('word-text').value.trim();
-  if(!next||next===wordTarget.word){$('word-dialog').close();return;}
-  const replacement=wordTarget.line.replace(wordTarget.word,next);
+  const current=wordTarget.mode==='line'?wordTarget.line:wordTarget.word;
+  if(!next||next===current){$('word-dialog').close();markSelection(null);return;}
+  const replacement=wordTarget.mode==='line'?next:wordTarget.line.replace(wordTarget.word,next);
   const step={kind:'replace',page:wordTarget.page,old:wordTarget.line,replacement};
   const fontId=$('word-font').value;
   if(fontId&&fontId!=='original'){
@@ -752,8 +780,9 @@ $('word-form').addEventListener('submit',async e=>{
   }
   const size=$('word-size').valueAsNumber;
   if(Number.isFinite(size)&&size>0)step.sizeOverride=size;
-  $('word-dialog').close();
-  setPlan([step],'word-edit');
+  $('word-dialog').close();markSelection(null);
+  await setPlan([step],'word-edit');
+  if(proposal?.origin==='word-edit'){compareMode('after');await prepare();}
 });
 // Keyboard / no-click alternative: edit a line from a list.
 async function refreshLineList(){
@@ -767,7 +796,7 @@ async function refreshLineList(){
     b.onclick=async()=>{
       const cx=(line.box[0]+line.box[2])/2, cy=(line.box[1]+line.box[3])/2;
       const hit=await query('word',{bytes:doc.bytes,index,x:cx,y:cy},12000);
-      if(hit.ok)openWordEdit(hit);else notice('לא הצלחנו לזהות את השורה בוודאות.',true);
+      if(hit.ok)openWordEdit(hit,'line');else notice('לא הצלחנו לזהות את השורה בוודאות.',true);
     };
     box.append(b);
   }
