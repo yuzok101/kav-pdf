@@ -569,8 +569,13 @@ export function pageLines(input,pageIndex){
     d=new pdf.PDFDocument(input);const n=gate(d);
     if(!Number.isInteger(pageIndex)||pageIndex<0||pageIndex>=n)return [];
     const s=snapshots(d,n,[pageIndex])[0];
-    return mergedLines(s).filter(l=>l.text)
-      .map(l=>({text:l.text,box:l.box,size:l.size})).slice(0,200);
+    // Return logical-order text: the physical glyph sequence of a Hebrew
+    // line reads backwards, which is what the line list used to show.
+    return mergedLines(s).filter(l=>l.text).map(l=>{
+      const rtl=/[\u05d0-\u05ea]/.test(l.text);
+      const logical=rtl?bidi.getReorderedString(l.text,bidi.getEmbeddingLevels(l.text,'rtl')):l.text;
+      return {text:logical.replace(/\s+/gu,' ').trim(),box:l.box,size:l.size};
+    }).slice(0,200);
   }catch{return [];}finally{d?.destroy();}
 }
 

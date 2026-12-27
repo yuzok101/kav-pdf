@@ -195,3 +195,39 @@ body.approving .paper-canvas{max-height:calc(100dvh - 300px)}
  .click-hint{font-size:.9rem}
 }
 #word-delete-btn{color:#b3261e;border-color:#e3b3ae}
+
+/* Signature: dialog, draggable copy overlay, placement bar. */
+#signature-dialog{position:fixed;inset-inline:0;bottom:0;top:auto;margin:0 auto;width:min(30rem,100% - 1rem);max-height:86dvh;overflow:auto;border-radius:1.1rem 1.1rem 0 0;padding:1.1rem 1.1rem calc(1rem + env(safe-area-inset-bottom));background:#fff}
+#signature-dialog h2{font-size:1.2rem}
+#signature-preview{display:block;max-width:100%;max-height:9rem;margin:.6rem auto;background:repeating-conic-gradient(#eef2ef 0 25%,#fff 0 50%) 0 0/18px 18px;border:1px solid var(--line);border-radius:.6rem}
+.sig-actions button{min-height:52px;flex:1;border-radius:.8rem}
+#sig-delete{color:#b3261e;border-color:#e3b3ae}
+.sig-tools{margin-bottom:.6rem}
+.sig-overlay{position:absolute;z-index:5;border:2.5px dashed #b7361c;border-radius:.35rem;background:#ffda4022;cursor:grab;touch-action:none}
+.sig-overlay img{display:block;width:100%;height:100%;pointer-events:none}
+.sig-overlay.manual{background:#ffda4033}
+.sig-handle{position:absolute;inset-inline-end:-14px;bottom:-14px;width:34px;height:34px;border-radius:50%;background:#b7361c;border:3px solid #fff;box-shadow:0 2px 8px #0004;cursor:nwse-resize;touch-action:none}
+#sig-place-bar{position:fixed;inset-inline:0;bottom:0;z-index:21;display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;
+ padding:.55rem .7rem calc(.55rem + env(safe-area-inset-bottom));
+ background:#fff;border-top:1px solid var(--line);box-shadow:0 -4px 18px #1d352426}
+#sig-place-bar[hidden]{display:none}
+#sig-place-summary{flex:1 1 10rem;min-width:0;margin:0;font-weight:700}
+#sig-place-bar button{min-height:52px;border-radius:.8rem}
+#sig-place-ok{font-size:1.08rem;padding:.7rem 1.5rem}
+
+/* Multi-page: clear side prev/next buttons that do not hide the document. */
+.paper-wrap{position:relative}
+.page-side{position:absolute;top:50%;transform:translateY(-50%);z-index:6;
+ width:46px;min-height:96px;padding:.4rem .1rem;border-radius:.8rem;
+ background:#fffffff2;color:var(--accent);border:1.5px solid #9cb5ac;
+ font-size:1.7rem;line-height:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.25rem;
+ box-shadow:0 3px 12px #1d352433}
+.page-side span{font-size:.72rem;font-weight:700}
+.page-side-prev{inset-inline-start:2px}
+.page-side-next{inset-inline-end:2px}
+.page-side:disabled{opacity:.35}
+#page-indicator{font-weight:700;color:var(--accent);margin:0;white-space:nowrap}
+@media(max-width:770px){
+ .page-side{width:44px;min-height:88px}
+ .paper-canvas{padding-inline:50px}
+}

@@ -8,11 +8,12 @@
     "build:preview": "vite build --mode preview",
     "test:core": "node test/core-browser.mjs",
     "test:word-font": "node test/word-font.mjs",
-    "test": "node test/word-font.mjs && node test/fragmented.mjs && node test/complex-doc.mjs && node test/overlap-doc.mjs && node test/bold-reflow.mjs && node test/dates-delete-sequence.mjs",
+    "test": "node test/word-font.mjs && node test/fragmented.mjs && node test/complex-doc.mjs && node test/overlap-doc.mjs && node test/bold-reflow.mjs && node test/dates-delete-sequence.mjs && node test/signature.mjs",
     "test:fragmented": "node test/fragmented.mjs",
     "test:complex": "node test/complex-doc.mjs",
     "test:overlap": "node test/overlap-doc.mjs",
-    "test:dates": "node test/dates-delete-sequence.mjs"
+    "test:dates": "node test/dates-delete-sequence.mjs",
+    "test:signature": "node test/signature.mjs"
   },
   "dependencies": {
     "bidi-js": "1.1.0",

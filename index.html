@@ -121,7 +121,7 @@
     <section id="display" class="viewer" aria-labelledby="display-title">
       <h2 id="display-title" tabindex="-1" class="sr">תצוגת המסמך</h2>
       <div class="viewer-head">
-        <p class="click-hint">לחצו על מילה או שורה לשינוי</p>
+        <p class="click-hint">לחצו על מילה, שורה או חתימה</p>
         <div class="actions zoom-bar">
           <button class="secondary" type="button" id="source-toggle" aria-pressed="false" disabled>מקור</button>
           <button class="secondary" type="button" id="zoom-out" aria-label="הקטנת תצוגה">−</button>
@@ -134,10 +134,15 @@
         <button type="button" class="secondary" id="page-prev">הקודם</button>
         <ol id="page-list"></ol>
         <button type="button" class="secondary" id="page-next">הבא</button>
+        <p class="small" id="page-indicator" aria-live="polite"></p>
         <p class="small" id="view-status" aria-live="polite"></p>
       </div>
-      <div class="paper-canvas" tabindex="0" role="region" aria-label="אזור גלילה של העמוד">
-        <div id="paper-inner"><img id="paper" alt="" hidden><svg id="paper-highlight" aria-hidden="true" hidden></svg></div>
+      <div class="paper-wrap">
+        <button type="button" class="page-side page-side-prev" id="page-side-prev" aria-label="לעמוד הקודם" title="לעמוד הקודם">›<span>הקודם</span></button>
+        <div class="paper-canvas" tabindex="0" role="region" aria-label="אזור גלילה של העמוד">
+          <div id="paper-inner"><img id="paper" alt="" hidden><svg id="paper-highlight" aria-hidden="true" hidden></svg></div>
+        </div>
+        <button type="button" class="page-side page-side-next" id="page-side-next" aria-label="לעמוד הבא" title="לעמוד הבא">‹<span>הבא</span></button>
       </div>
     </section>
   </div>
@@ -147,9 +152,20 @@
     <button type="button" id="approve-commit" disabled>אישור השינוי</button>
     <button type="button" id="approve-cancel" class="secondary">ביטול</button>
   </div>
+  <div id="sig-place-bar" hidden role="region" aria-label="מיקום החתימה">
+    <p id="sig-place-summary">גררו את החתימה למקום הרצוי</p>
+    <button type="button" class="secondary" id="sig-page-prev">עמוד קודם</button>
+    <button type="button" class="secondary" id="sig-page-next">עמוד הבא</button>
+    <button type="button" id="sig-place-ok">אישור</button>
+    <button type="button" id="sig-place-cancel" class="secondary">ביטול</button>
+  </div>
   <details id="more-work" class="more">
     <summary>עוד אפשרויות</summary>
 
+    <div class="actions sig-tools">
+      <button type="button" class="secondary" id="sig-manual">בחירת אזור חתימה ידנית</button>
+      <span class="small">אם החתימה לא זוהתה לבד, גררו מסגרת סביבה.</span>
+    </div>
     <div class="actions history-bar">
       <p id="history-status" class="small"></p>
       <button id="history-clear" type="button" class="secondary" disabled>נקו היסטוריית ביטול</button>
@@ -276,7 +292,7 @@
       <p class="small">הקובץ להורדה הוא העותק שנבדק, לא קובץ המקור. כפתור ההורדה נמצא בסרגל למעלה.</p>
       <label for="download-name">שם העותק, בלי סיומת</label>
       <div class="actions">
-        <input id="download-name" maxlength="70" value="מסמך ערוך" dir="auto" aria-describedby="name-hint">
+        <input id="download-name" maxlength="180" value="מסמך ערוך" dir="auto" aria-describedby="name-hint">
         <bdi id="name-hint">.pdf</bdi>
         <button type="button" class="secondary" id="share-confirm" hidden>העותק הורד, אפשר להמשיך לשיתוף</button>
         <button type="button" class="secondary" id="share" hidden>פתיחת תפריט שיתוף</button>
@@ -312,6 +328,21 @@
       <button type="button" class="secondary" id="word-cancel">ביטול</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="signature-dialog" aria-labelledby="signature-title">
+  <h2 id="signature-title">חתימה</h2>
+  <p class="small" id="signature-note">זוהתה חתימה במסמך.</p>
+  <img id="signature-preview" alt="תצוגה מקדימה של החתימה">
+  <div class="actions sig-actions">
+    <button type="button" id="sig-copy">העתקה למקום אחר</button>
+    <button type="button" class="secondary" id="sig-move">העברה</button>
+    <button type="button" class="secondary danger" id="sig-delete">מחיקה</button>
+  </div>
+  <div class="actions sig-actions">
+    <button type="button" class="secondary" id="sig-manual2">בחירת אזור ידנית</button>
+    <button type="button" class="secondary" id="sig-cancel">ביטול</button>
+  </div>
 </dialog>
 
 <dialog id="confirm" aria-labelledby="confirm-title">

@@ -8,6 +8,7 @@ import { gate, LIMITS, Refusal, stop, render, replaceLine, replaceLineStyled, re
 import { fontBytes, closestFont, latinCompanion } from './fonts.mjs';
 import { inventory,plainText } from './document-info.mjs';
 import { localSearch } from './search-local.mjs';
+import { signatureAt,signaturePreview,placeSignature } from './signature.mjs';
 import { runOperation,imageDimensions } from './operations.mjs';
 GlobalWorkerOptions.workerSrc=pdfWorker;
 const font=Uint8Array.from(atob(fontRaw.split(',')[1]),c=>c.charCodeAt(0));
@@ -101,7 +102,7 @@ async function edit(bytes,steps,extra){
      const normT=t=>t.replace(/\s+/gu,'');
      const found=[];
      for(let pi=0;pi<current.length;pi++){if(index>=0&&pi!==index)continue;
-       for(const line of pageLines(working,pi))if(normT(visual(line.text))===normT(step.old))found.push({page:pi,line});}
+       for(const line of pageLines(working,pi))if(normT(line.text)===normT(step.old)||normT(visual(line.text))===normT(step.old))found.push({page:pi,line});}
      if(found.length!==1)return requestRefusal(target.reason,j);
      target={...step,page:found[0].page,geometry:{box:found[0].line.box,size:found[0].line.size,mode:'line'}};
    }
@@ -138,7 +139,7 @@ async function edit(bytes,steps,extra){
        out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,step.sizeOverride??null,step.fallbackBytes??await fontBytes(latinCompanion(chosenId)));
        if(!out.ok&&!['signed','protected'].includes(out.reason)){
          const normT=t=>t.replace(/\s+/gu,'');
-         const line=pageLines(working,hit).find(l=>normT(visual(l.text))===normT(target.old));
+         const line=pageLines(working,hit).find(l=>normT(l.text)===normT(target.old)||normT(visual(l.text))===normT(target.old));
          if(line){target.geometry={box:line.box,size:line.size,mode:'line'};out=await geometryEdit();}
        }
      }
@@ -168,6 +169,12 @@ async function edit(bytes,steps,extra){
   }else if(step.kind==='rotate'){
    out=await runOperation(sources,{kind:'rotate',page:index,turn:step.turn},reader,font);
    if(out.ok)changes.push({kind:'rotate',id:ids[index],turn:step.turn});
+  }else if(step.kind==='signature'){
+   const srcIndex=ids.indexOf(step.srcPage);
+   if(srcIndex<0)return requestRefusal('page-plan',j);
+   out=await placeSignature(working,{mode:step.mode,srcPage:srcIndex,srcBox:step.srcBox,dstPage:index,dstBox:step.dstBox},reader);
+   if(out.ok)changes.push({kind:'signature-'+step.mode,id:ids[index]});
+   hit=index;
   }else if(overlay.has(step.kind)){
    const marking=step.kind==='stamp';const stamped=marking?stampText(step.stamp,step.date):null;
    if(marking&&!stamped)return requestRefusal('request',j);
@@ -245,6 +252,15 @@ self.onmessage=async({data:m})=>{
    approved(m.bytes);const hit=wordAt(m.bytes,m.index,m.x,m.y);
    const logical=(await reader(m.bytes,true))[m.index]?.lines.map(l=>l.text)??[];
    result=hit?{ok:true,...hit,logical}:requestRefusal('word-not-found');
+  }else if(m.type==='signature'){
+   approved(m.bytes);
+   const hit=signatureAt(m.bytes,m.index,m.x,m.y);
+   if(hit.found){const prev=signaturePreview(m.bytes,m.index,hit.box);
+     result=prev.ok?{ok:true,...hit,box:prev.box,png:prev.png}:requestRefusal(prev.reason);}
+   else result={ok:true,...hit};
+  }else if(m.type==='signature-preview'){
+   approved(m.bytes);const prev=signaturePreview(m.bytes,m.index,m.box);
+   result=prev.ok?{ok:true,box:prev.box,png:prev.png}:requestRefusal(prev.reason);
   }else if(m.type==='lines'){
    approved(m.bytes);result={ok:true,lines:pageLines(m.bytes,m.index)};
   }else if(m.type==='image-info'){result={ok:true,...imageDimensions(m.bytes)};
