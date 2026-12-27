@@ -45,10 +45,17 @@ async function reader(bytes,detail=false){
 function approved(bytes){shapeSafe(bytes);const d=new pdf.PDFDocument(bytes);try{const n=gate(d);for(let i=0;i<n;i++){
   const p=d.loadPage(i);try{const [x,y,r,b]=p.getBounds(),w=Math.ceil(r-x),h=Math.ceil(b-y);if(w<1||h<1||w*h>LIMITS.pixels||[x,y].some(v=>v!==0))stop('limit');}finally{p.destroy();}
  }return n;}finally{d.destroy();}}
-function blockStaleThumbnails(bytes){
+// An embedded page thumbnail would go stale after an edit; strip it from
+// the output instead of refusing the document.
+function stripThumbnails(bytes){
  const d=new pdf.PDFDocument(bytes);
- try{for(let i=0;i<d.countPages();i++)if(!d.findPage(i).get('Thumb').isNull())stop('thumbnail');}
- finally{d.destroy();}
+ try{
+  let changed=false;
+  for(let i=0;i<d.countPages();i++){const page=d.findPage(i);if(!page.get('Thumb').isNull()){page.delete('Thumb');changed=true;}}
+  if(!changed)return bytes;
+  const buf=d.saveToBuffer({incremental:'no',garbage:2,compress:'yes'});
+  try{return Uint8Array.from(buf.asUint8Array());}finally{buf.destroy();}
+ }finally{d.destroy();}
 }
 function publicPages(p){return p.map(({width,height,text,bounded})=>({width,height,text,bounded}));}
 function titleAt(p){
@@ -77,7 +84,7 @@ function targetFor(step,info){
  return {...step};
 }
 async function edit(bytes,steps,extra){
- const n=approved(bytes);blockStaleThumbnails(bytes);const info=await reader(bytes,true);if(info.length!==n)stop('output');
+ const n=approved(bytes);const info=await reader(bytes,true);if(info.length!==n)stop('output');
  if(!Array.isArray(steps)||steps.length<1||steps.length>4)stop('request');
  let working=bytes, ids=Array.from({length:n},(_,i)=>i), changes=[], affected=new Set();
  for(const [j,step] of steps.entries()){
@@ -115,7 +122,7 @@ async function edit(bytes,steps,extra){
        const bytes=step.fontBytes??await fontBytes(chosenId);
        if(!bytes)return requestRefusal('missing-glyph',j);
        out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,step.sizeOverride??null,step.fallbackBytes??await fontBytes(latinCompanion(chosenId)));
-       if(!out.ok&&['unisolated','not-found'].includes(out.reason)){
+       if(!out.ok&&['unisolated','not-found','complex','structure'].includes(out.reason)){
          const normT=t=>t.replace(/\s+/gu,'');
          const line=pageLines(working,hit).find(l=>normT(visual(l.text))===normT(target.old));
          if(line){target.geometry={box:line.box,size:line.size,mode:'line'};out=await geometryEdit();}
@@ -123,7 +130,7 @@ async function edit(bytes,steps,extra){
      }
    }else{
      out=await replaceLine(working,target.old,target.replacement,reader,hit);
-     if(!out.ok&&target.geometry&&['unisolated','not-found','missing-glyph','width','logical-order','layout','overlap'].includes(out.reason))out=await geometryEdit();
+     if(!out.ok&&target.geometry&&['unisolated','not-found','missing-glyph','width','logical-order','layout','overlap','complex','structure'].includes(out.reason))out=await geometryEdit();
      else if(!out.ok&&out.reason==='missing-glyph'&&step.approveClosestFont){
        const bytes=await fontBytes(closestFont(out.fontName??''));
        if(bytes)out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,null,await fontBytes(latinCompanion(closestFont(''))));
@@ -167,7 +174,7 @@ async function edit(bytes,steps,extra){
   if(hit>=0)affected.add(ids[hit]);working=out.output;ids=finalIds;
   self.postMessage({type:'progress',current:j+1,total:steps.length});
  }
- const validation=approved(working);blockStaleThumbnails(working);const final=await reader(working,true);
+ working=stripThumbnails(working);const validation=approved(working);const final=await reader(working,true);
  if(validation!==ids.length||final.length!==ids.length)stop('output');
  // Confirm every page named in the plan can be rendered from the exact output.
  const added=ids.findIndex(id=>id&&typeof id==='object');

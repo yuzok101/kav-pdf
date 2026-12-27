@@ -15,7 +15,12 @@ const refKey=x=>x.isIndirect()?x.asIndirect():null;
 export function consume(buf){try{return Uint8Array.from(buf.asUint8Array());}finally{buf.destroy();}}
 export const SAFE= /^[\u05d0-\u05ea A-Za-z0-9.,:;"'״׳₪!?%+&/–-]{1,80}$/u;
 const PROTECTED_FIELDS=['ByteRange','Perms','DocMDP','FieldMDP'];
-const ACTIVE_FIELDS=['AcroForm','XFA','AA','JavaScript','JS','Launch','EmbeddedFiles','EF','RichMedia','OCProperties','OC','AF','Collection','ActualText'];
+// Only genuinely active content blocks editing. Ordinary official-document
+// structure — link/text/widget annotations, an AcroForm, optional-content
+// layers (OCProperties/OC), ActualText, attachments, Form XObjects (stamps,
+// logos, signature images) — is preserved, not refused. A signature only
+// blocks when it is actually signed (see below), not for an empty field.
+const ACTIVE_FIELDS=['XFA','JavaScript','JS','Launch','RichMedia'];
 export function gate(d){
   const t=d.getTrailer(), root=t.get('Root');
   if(d.needsPassword()||!t.get('Encrypt').isNull()) stop('protected');
@@ -29,23 +34,18 @@ export function gate(d){
     const k=refKey(o); if(k!==null){if(seen.has(k))return;seen.add(k); o=o.resolve();}
     if(o.isDictionary()){
       const type=o.get('Type').asName(), ft=o.get('FT').asName(), subtype=o.get('Subtype').asName();
-      if(type==='Sig'||PROTECTED_FIELDS.some(x=>!o.get(x).isNull()))stop('signed');
-      const open=o.get('OpenAction');
-      if(!open.isNull()){
-        // A passive destination is only an initial in-document viewport.
-        // No action dictionary, external destination, or automatic execution.
-        const count={XYZ:5,Fit:2,FitH:3,FitV:3,FitR:6,FitB:2,FitBH:3,FitBV:3}[open.get(1).asName()];
-        if(k!==refKey(root)||!open.isArray()||count!==open.length||!pageIds.has(refKey(open.get(0)))||!open.get(0).isIndirect()||
-           Array.from({length:Math.max(0,count-2)},(_,i)=>open.get(i+2)).some(x=>x.isIndirect()||(!x.isNull()&&!x.isNumber())))complex=true;
-      }
-      if(ft==='Sig'||!o.get('SigFlags').isNull()||subtype==='Form'||ACTIVE_FIELDS.some(x=>!o.get(x).isNull()))complex=true;
+      if(type==='Sig'||PROTECTED_FIELDS.some(x=>!o.get(x).isNull())||(ft==='Sig'&&!o.get('V').isNull()))stop('signed');
+      // OpenAction destinations are ordinary; a JavaScript/Launch action
+      // inside one is caught by ACTIVE_FIELDS when the walk reaches it.
+      if(ACTIVE_FIELDS.some(x=>!o.get(x).isNull()))complex=true;
       o.forEach((v,k)=>{if(k!=='Parent')walk(v,depth+1);});
     }else if(o.isArray()){o.forEach(v=>walk(v,depth+1));}
   };
   walk(root,0);
   if(complex) stop('complex');
-  if(d.wasRepaired()||d.countVersions()!==1||!t.get('Prev').isNull()) stop('history');
-  for(let i=0;i<p;i++)if(d.findPage(i).get('Annots').length)stop('complex');
+  // Incremental updates (several versions / a Prev chain) are normal in
+  // official documents; only a file MuPDF had to repair is refused.
+  if(d.wasRepaired()) stop('history');
   return p;
 }
 // PDF content lexer for ordinary page streams. Byte offsets are preserved; unsupported
@@ -193,11 +193,12 @@ export function targetRuns(doc,p){
       else if(op==='Q'){if(!stack.length)stop('structure');[font,renderMode]=stack.pop();}
       else if(op==='Tr'){if(args.length!==1||args[0].type!=='number')stop('structure');renderMode=+args[0].v;}
       else if(op==='Do'){
-        if(args.length!==1||args[0].type!=='name'||xobjects.get(args[0].v,'Subtype').asName()!=='Image')stop('complex');mixed=true;
-      } else if(op==='BDC'||op==='DP'){
-        if(args.some(x=>x.type==='name'&&['ActualText','OC','Artifact'].includes(x.v)))stop('complex');
-        if(args.length===2&&args[1].type==='name') stop('complex');
+        // Images and Form XObjects (logos, stamps, signature pictures) are
+        // ordinary page content; they do not block a text replacement.
+        if(args.length!==1||args[0].type!=='name'||!['Image','Form'].includes(xobjects.get(args[0].v,'Subtype').asName()))stop('complex');mixed=true;
       }
+      // Marked content (layers /OC, /ActualText, /Artifact, structure tags)
+      // is ordinary too; the geometry path verifies the result regardless.
       if(op==='Tm'&&args.length===6&&args.every(a=>a.type==='number'))textMatrix={values:args.map(a=>+a.v),start:args[0].start,end:t.end};
       if((op==='rg'||op==='g'||op==='k')&&args.every(a=>a.type==='number'))fillColor={op,values:args.map(a=>+a.v)};
       if(textOp.has(op)){
@@ -295,7 +296,7 @@ export function locateFullLine(input,pageIndex,exact){
   if(!SAFE.test(exact))return null;
   d=new pdf.PDFDocument(input);const n=gate(d);
   if(!Number.isInteger(pageIndex)||pageIndex<0||pageIndex>=n)return null;
-  const text=visual(exact), matches=targetRuns(d,pageIndex).filter(r=>r.text===text&&!r.mixed);
+  const text=visual(exact), matches=targetRuns(d,pageIndex).filter(r=>r.text===text);
   if(matches.length!==1)return null;
   return span(snapshots(d,n,[pageIndex])[0],text).box;
  }catch{return null;}finally{d?.destroy();}
@@ -325,7 +326,6 @@ export async function replaceLine(input, old, replacement, readLogicalPages, onl
     if(!matches.length)stop(all?'unisolated':'not-found');
     const r=matches[0];
     if(all!==1||!norm(logical[r.p]).includes(oldNorm))stop('logical-order');
-    if(r.mixed)stop('complex');
     const origSpan=span(baseline[r.p],oldVisual), {box}=origSpan;
     const glyphs=[...newVisual].map(c=>r.font.encode.get(c));
     if(glyphs.some(x=>x===undefined||x===0))stop('missing-glyph');
@@ -478,7 +478,7 @@ export async function replaceLineStyled(input,old,replacement,readLogicalPages,o
     for(let i=0;i<n;i++){if(onlyPage!==null&&i!==onlyPage)continue;
       for(const r of targetRuns(d,i))if(r.text===oldVisual&&r.kind==='Tj'&&r.parts.length===1)matches.push(r);}
     if(matches.length!==1)stop(matches.length?'ambiguous':all?'unisolated':'not-found');
-    const r=matches[0];if(r.mixed)stop('complex');
+    const r=matches[0];
     const origSpan=span(baseline[r.p],oldVisual),{box}=origSpan;
     const size=sizeOverride??r.fontSize;if(!size||size<6||size>72)stop('request');
     font=new pdf.Font('KavLibraryFont',fontBytes);
