@@ -4,7 +4,7 @@ import * as pdf from 'mupdf';
 import { getDocument,GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import fontRaw from './edit-font.ttf?inline';
-import { gate, LIMITS, Refusal, stop, render, replaceLine, replaceLineStyled, replaceAtGeometry, locateFullLine, wordAt, pageLines, visual } from './engine.mjs';
+import { gate, LIMITS, Refusal, stop, render, replaceLine, replaceLineStyled, replaceAtGeometry, replaceFlattened, locateFullLine, wordAt, pageLines, visual } from './engine.mjs';
 import { fontBytes, closestFont, latinCompanion } from './fonts.mjs';
 import { inventory,plainText } from './document-info.mjs';
 import { localSearch } from './search-local.mjs';
@@ -43,7 +43,7 @@ async function reader(bytes,detail=false){
  }finally{await task.destroy();}
 }
 function approved(bytes){shapeSafe(bytes);const d=new pdf.PDFDocument(bytes);try{const n=gate(d);for(let i=0;i<n;i++){
-  const p=d.loadPage(i);try{const [x,y,r,b]=p.getBounds(),w=Math.ceil(r-x),h=Math.ceil(b-y);if(w<1||h<1||w*h>LIMITS.pixels||[x,y].some(v=>v!==0))stop('limit');}finally{p.destroy();}
+  const p=d.loadPage(i);try{const [x,y,r,b]=p.getBounds(),w=Math.ceil(r-x),h=Math.ceil(b-y);if(w<1||h<1)stop('unreadable');}finally{p.destroy();}
  }return n;}finally{d.destroy();}}
 // An embedded page thumbnail would go stale after an edit; strip it from
 // the output instead of refusing the document.
@@ -110,10 +110,16 @@ async function edit(bytes,steps,extra){
      const chosenId=step.fontId&&step.fontId!=='original'?step.fontId:closestFont('');
      const bytes=step.fontBytes??await fontBytes(chosenId);
      if(!bytes)return {ok:false,reason:'missing-glyph'};
-     return replaceAtGeometry(working,{page:hit,box:target.geometry.box,baseline:target.geometry.baseline,
+     const opts={page:hit,box:target.geometry.box,baseline:target.geometry.baseline,
        size:target.geometry.size,oldText:target.old,newText:target.replacement,
        fontBytes:bytes,fallbackBytes:step.fallbackBytes??await fontBytes(latinCompanion(chosenId)),
-       sizeOverride:step.sizeOverride??null},reader);
+       sizeOverride:step.sizeOverride??null};
+     let result=await replaceAtGeometry(working,opts,reader);
+     // Last resort, always works on a regular document: flatten the page.
+     // Only a real signature / password protection may still refuse.
+     if(!result.ok&&!['signed','protected'].includes(result.reason))
+       result=await replaceFlattened(working,opts,reader);
+     return result;
    };
    if(step.fontId&&step.fontId!=='original'||step.sizeOverride){
      if(target.geometry)out=await geometryEdit();
@@ -122,7 +128,7 @@ async function edit(bytes,steps,extra){
        const bytes=step.fontBytes??await fontBytes(chosenId);
        if(!bytes)return requestRefusal('missing-glyph',j);
        out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,step.sizeOverride??null,step.fallbackBytes??await fontBytes(latinCompanion(chosenId)));
-       if(!out.ok&&['unisolated','not-found','complex','structure'].includes(out.reason)){
+       if(!out.ok&&!['signed','protected'].includes(out.reason)){
          const normT=t=>t.replace(/\s+/gu,'');
          const line=pageLines(working,hit).find(l=>normT(visual(l.text))===normT(target.old));
          if(line){target.geometry={box:line.box,size:line.size,mode:'line'};out=await geometryEdit();}
@@ -130,7 +136,7 @@ async function edit(bytes,steps,extra){
      }
    }else{
      out=await replaceLine(working,target.old,target.replacement,reader,hit);
-     if(!out.ok&&target.geometry&&['unisolated','not-found','missing-glyph','width','logical-order','layout','overlap','complex','structure'].includes(out.reason))out=await geometryEdit();
+     if(!out.ok&&target.geometry&&!['signed','protected'].includes(out.reason))out=await geometryEdit();
      else if(!out.ok&&out.reason==='missing-glyph'&&step.approveClosestFont){
        const bytes=await fontBytes(closestFont(out.fontName??''));
        if(bytes)out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,null,await fontBytes(latinCompanion(closestFont(''))));

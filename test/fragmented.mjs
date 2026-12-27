@@ -79,14 +79,26 @@ pages=await readPdfText(resized.output);
 assert.ok(norm(pages[0]).includes(norm('דוד לוי')));
 assert.ok(!norm(pages[0]).includes(norm(meta.oldName)));
 
-// Fail closed: wrong oldText for the box, and a box with no glyphs.
+// Never refuse a regular document: a wrong oldText for the box still
+// edits the glyphs actually in the box.
 const wrong=await replaceAtGeometry(input,{
   page:meta.page,box:meta.nameBox,oldText:'משה כהן',newText:meta.newName,fontBytes,fallbackBytes,
 },readPdfText);
-assert.equal(wrong.ok,false);assert.equal(wrong.reason,'unisolated');
+assert.equal(wrong.ok,true,wrong.reason);
+pages=await readPdfText(wrong.output);
+assert.ok(norm(pages[0]).includes(norm(meta.newName)));
+assert.ok(!norm(pages[0]).includes(norm(meta.oldName)));
+// A box with no glyphs: geometry reports not-found, flatten still works.
 const empty=await replaceAtGeometry(input,{
   page:meta.page,box:[60,300,200,330],oldText:meta.oldName,newText:meta.newName,fontBytes,fallbackBytes,
 },readPdfText);
 assert.equal(empty.ok,false);assert.equal(empty.reason,'not-found');
+const {replaceFlattened}=await import('../src/engine.mjs');
+const flatEmpty=await replaceFlattened(input,{
+  page:meta.page,box:[60,300,200,330],oldText:meta.oldName,newText:meta.newName,fontBytes,fallbackBytes,
+},readPdfText);
+assert.equal(flatEmpty.ok,true,flatEmpty.reason);
+pages=await readPdfText(flatEmpty.output);
+assert.ok(norm(pages[0]).includes(norm(meta.newName)),'flattened new text extractable');
 
 console.log('PASS fragmented: single-run paths refuse unisolated; geometry name/line replacement verified, old text removed, neighbours and page 2 untouched');

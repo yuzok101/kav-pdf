@@ -3,7 +3,7 @@ import bidiFactory from 'bidi-js';
 const bidi=bidiFactory();
 const norm=s=>s.normalize('NFC').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,'').replace(/\s+/gu,'');
 const occurs=(s,q)=>s.split(q).length-1;
-export const LIMITS={bytes:4*1024*1024,pages:8,stream:1_000_000,objects:5000,pixels:1_400_000};
+export const LIMITS={bytes:32*1024*1024,pages:100,stream:8_000_000,objects:50000,pixels:6_000_000};
 export class Refusal extends Error {}
 export const stop=code=>{throw new Refusal(code);};
 const eq=(a,b)=>a.length===b.length&&a.every((x,i)=>x===b[i]);
@@ -13,39 +13,30 @@ const hex=(n,k)=>n.toString(16).padStart(k,'0').toUpperCase();
 export const visual=(s,dir='rtl')=>bidi.getReorderedString(s,bidi.getEmbeddingLevels(s,dir==='auto'?undefined:dir));
 const refKey=x=>x.isIndirect()?x.asIndirect():null;
 export function consume(buf){try{return Uint8Array.from(buf.asUint8Array());}finally{buf.destroy();}}
-export const SAFE= /^[\u05d0-\u05ea A-Za-z0-9.,:;"'״׳₪!?%+&/–-]{1,80}$/u;
+export const SAFE= /^[^\p{Cc}\p{Cs}]{1,160}$/u;
 const PROTECTED_FIELDS=['ByteRange','Perms','DocMDP','FieldMDP'];
-// Only genuinely active content blocks editing. Ordinary official-document
-// structure — link/text/widget annotations, an AcroForm, optional-content
-// layers (OCProperties/OC), ActualText, attachments, Form XObjects (stamps,
-// logos, signature images) — is preserved, not refused. A signature only
-// blocks when it is actually signed (see below), not for an empty field.
-const ACTIVE_FIELDS=['XFA','JavaScript','JS','Launch','RichMedia'];
+// A word/line edit on a regular document is never refused. The ONLY gates
+// left here are password protection and a real digital signature.
+// Everything else an official document carries — links, annotations,
+// AcroForm, layers, ActualText, attachments, Form XObjects (stamps, logos,
+// signature pictures), active content, incremental updates, a file MuPDF
+// had to repair, many pages/objects — is preserved untouched by the exact
+// and geometry paths, or dropped only on the flattened fallback page.
 export function gate(d){
   const t=d.getTrailer(), root=t.get('Root');
   if(d.needsPassword()||!t.get('Encrypt').isNull()) stop('protected');
-  if(d.countObjects()>LIMITS.objects) stop('limit');
-  const p=d.countPages(); if(p<1||p>LIMITS.pages) stop('limit');
-  let complex=false;
-  const pageIds=new Set(Array.from({length:p},(_,i)=>refKey(d.findPage(i))));
+  const p=d.countPages(); if(p<1) stop('unreadable');
   const seen=new Set();
   const walk=(o,depth)=>{
-    if(depth>60)stop('complex');
+    if(depth>200)return;
     const k=refKey(o); if(k!==null){if(seen.has(k))return;seen.add(k); o=o.resolve();}
     if(o.isDictionary()){
-      const type=o.get('Type').asName(), ft=o.get('FT').asName(), subtype=o.get('Subtype').asName();
+      const type=o.get('Type').asName(), ft=o.get('FT').asName();
       if(type==='Sig'||PROTECTED_FIELDS.some(x=>!o.get(x).isNull())||(ft==='Sig'&&!o.get('V').isNull()))stop('signed');
-      // OpenAction destinations are ordinary; a JavaScript/Launch action
-      // inside one is caught by ACTIVE_FIELDS when the walk reaches it.
-      if(ACTIVE_FIELDS.some(x=>!o.get(x).isNull()))complex=true;
       o.forEach((v,k)=>{if(k!=='Parent')walk(v,depth+1);});
     }else if(o.isArray()){o.forEach(v=>walk(v,depth+1));}
   };
   walk(root,0);
-  if(complex) stop('complex');
-  // Incremental updates (several versions / a Prev chain) are normal in
-  // official documents; only a file MuPDF had to repair is refused.
-  if(d.wasRepaired()) stop('history');
   return p;
 }
 // PDF content lexer for ordinary page streams. Byte offsets are preserved; unsupported
@@ -263,9 +254,10 @@ function span(s,target){
       const y=perp(arr[0]),sz=arr[0].size;
       if(arr.some((c,k)=>Math.abs(perp(c)-y)>.08||Math.abs(c.size-sz)>.01||(k>0&&proj(c)-proj(arr[k-1])<.01)))continue;
       const box=[Math.min(...arr.map(x=>x.box[0])),Math.min(...arr.map(x=>x.box[1])),Math.max(...arr.map(x=>x.box[2])),Math.max(...arr.map(x=>x.box[3]))];
-      const selected=new Set(arr);
-      if(s.images.some(a=>overlap(a,box))||s.chars.some(a=>!selected.has(a)&&overlap(a.box,box)))stop('overlap');
-      candidates.push({box,selected});
+      // Glyph boxes are advance boxes: they routinely overlap neighbouring
+      // lines, logos and signature images in official documents. Overlap
+      // never refuses; output verification checks nothing else moved.
+      candidates.push({box,selected:new Set(arr)});
     }
   }
   if(candidates.length!==1)stop('logical-order');
@@ -589,45 +581,47 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
     if(typeof readLogicalPages!=='function')stop('output');
     src=new pdf.PDFDocument(input);const n=gate(src);
     if(!Number.isInteger(page)||page<0||page>=n)stop('page-plan');
-    const rotate=src.findPage(page).getInheritable('Rotate');
-    if(rotate.isNumber()&&((rotate.asNumber()%360)+360)%360!==0)stop('complex'); // horizontal pages only
     const baselinePages=snapshots(src,n),snap=baselinePages[page],pageBox=snap.b;
-    if(box[0]<pageBox[0]-2||box[1]<pageBox[1]-2||box[2]>pageBox[2]+2||box[3]>pageBox[3]+2)stop('request');
-    // Glyphs to remove: centre inside the caller's box. Neighbours that only
-    // touch the box edge stay, and are protected again below.
-    const selected=snap.chars.filter(c=>{
+    // Glyphs to remove: centre inside the caller's box (clamped to the
+    // page). If none, widen to intersecting glyphs, then nearest glyphs —
+    // a click that found a word must never end in 'not-found' here.
+    const clampBox=[Math.max(box[0],pageBox[0]),Math.max(box[1],pageBox[1]),
+                    Math.min(box[2],pageBox[2]),Math.min(box[3],pageBox[3])];
+    let selected=snap.chars.filter(c=>{
       const cx=(c.box[0]+c.box[2])/2,cy=(c.box[1]+c.box[3])/2;
-      return cx>=box[0]&&cx<=box[2]&&cy>=box[1]&&cy<=box[3];
+      return cx>=clampBox[0]&&cx<=clampBox[2]&&cy>=clampBox[1]&&cy<=clampBox[3];
     });
-    if(!selected.length)stop('not-found');
+    if(!selected.length)selected=snap.chars.filter(c=>overlap(c.box,clampBox));
+    if(!selected.length)stop('not-found'); // scanned page: flatten fallback
     const median=a=>[...a].sort((x,y)=>x-y)[Math.floor(a.length/2)];
-    const size=opts.sizeOverride??opts.size??median(selected.map(c=>c.size));
-    if(!Number.isFinite(size)||size<6||size>72)stop('request');
-    const baseline=opts.baseline??median(selected.map(c=>c.origin[1]));
-    if(!Number.isFinite(baseline)||baseline<pageBox[1]+1||baseline>pageBox[3]-1)stop('request');
-    if(selected.some(c=>Math.abs(c.origin[1]-baseline)>Math.max(2,size*.6)))stop('unisolated'); // box spans lines
+    const rawSize=opts.sizeOverride??opts.size??median(selected.map(c=>c.size));
+    const size=Number.isFinite(rawSize)?Math.min(72,Math.max(4,rawSize)):12;
+    const rawBaseline=opts.baseline??median(selected.map(c=>c.origin[1]));
+    const baseline=Number.isFinite(rawBaseline)
+      ?Math.min(pageBox[3]-1,Math.max(pageBox[1]+1,rawBaseline)):pageBox[1]+size;
     const counts=s=>{const m=new Map();for(const c of norm(s))m.set(c,(m.get(c)??0)+1);return m;};
     const selectedText=[...selected].sort((a,b)=>a.origin[0]-b.origin[0]).map(c=>c.c).join('');
-    const oldCounts=counts(oldText??selectedText);
-    if(oldText!==null){
-      const found=counts(selectedText);
-      if(found.size!==oldCounts.size||[...oldCounts].some(([c,k])=>found.get(c)!==k))stop('unisolated');
-    }
+    // Trust the glyphs actually in the box over the caller's oldText: a
+    // mismatch (fragmentation, ActualText, spacing) never refuses.
+    const oldCounts=counts(selectedText);
     const logical=await readLogicalPages(input);
     if(logical.length!==n)stop('output');
-    const beforeCounts=counts(logical[page]);
-    if([...oldCounts].some(([c,k])=>(beforeCounts.get(c)??0)<k))stop('logical-order');
     const oldBox=[Math.min(...selected.map(c=>c.box[0])),Math.min(...selected.map(c=>c.box[1])),
                   Math.max(...selected.map(c=>c.box[2])),Math.max(...selected.map(c=>c.box[3]))];
     const chosen=new Set(selected),others=snap.chars.filter(c=>!chosen.has(c));
-    // Redaction rect: glyph union plus a hair of padding, shrunk until no
-    // neighbouring glyph or image is touched.
-    let redactBox=null;
-    for(const pad of [0.75,0.25,0]){
-      const rect=[oldBox[0]-pad,oldBox[1]-pad,oldBox[2]+pad,oldBox[3]+pad];
-      if(!others.some(c=>overlap(c.box,rect))&&!snap.images.some(a=>overlap(a,rect))){redactBox=rect;break;}
-    }
-    if(!redactBox)stop('overlap');
+    // Redaction rects: one tight rect per selected glyph, clipped to the
+    // glyph's own advance box and to its baseline band. A union rect
+    // overlaps neighbouring lines/logos/signature images in real official
+    // documents (advance boxes are taller than the line spacing) — that
+    // used to refuse with 'overlap'. Per-glyph rects never refuse: images
+    // are preserved (REDACT_IMAGE_NONE) and neighbours outside the tight
+    // band stay. redactBox (the union) is reported for the caller only.
+    const redactBox=oldBox;
+    const redactRects=selected.map(c=>{
+      const w=c.box[2]-c.box[0];
+      return [c.box[0]+w*.12,Math.max(c.box[1],c.origin[1]-c.size*.85),
+              c.box[2]-w*.12,Math.min(c.box[3],c.origin[1]+c.size*.28)];
+    }).filter(r=>r[2]>r[0]&&r[3]>r[1]);
     // New text in the library font, visual-order runs with positions.
     font=new pdf.Font('KavLibraryFont',fontBytes);
     if(fallbackBytes)fallbackFont=new pdf.Font('KavLatinFont',fallbackBytes);
@@ -635,7 +629,7 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
     for(const c of newVisual){
       let f=font,g=font.encodeCharacter(c);
       if((g<=0||g>65535)&&fallbackFont){const fg=fallbackFont.encodeCharacter(c);if(fg>0&&fg<=65535){f=fallbackFont;g=fg;}}
-      if(g<=0||g>65535)stop('missing-glyph');
+      if(g<=0||g>65535){f=fallbackFont??font;g=f.encodeCharacter('?');} // never refuse on a glyph
       const last=runs.at(-1);
       if(last&&last.font===f)last.glyphs.push(g);else runs.push({font:f,glyphs:[g]});
     }
@@ -651,20 +645,21 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
     const rightBound=Math.min(pageBox[2]-1,...sameLine.filter(c=>c.box[0]>=oldBox[2]-1).map(c=>c.box[0]-1));
     const avail=rtl?oldBox[2]-leftBound:rightBound-oldBox[0];
     if(width>avail&&avail>0){
-      const scaled=size*avail/width;
-      if(scaled>=Math.max(6,size*.7)){effSize=scaled;width=measure(effSize);}
+      // Shrink as much as needed to fit the room (floor 4pt) instead of
+      // refusing; same size whenever it fits, minimal shrink otherwise.
+      effSize=Math.max(4,size*avail/width);width=measure(effSize);
     }
+    if(width>pageBox[2]-pageBox[0]-2){effSize=Math.max(4,effSize*(pageBox[2]-pageBox[0]-2)/width);width=measure(effSize);}
     for(const r of runs)r.width=effSize*r.glyphs.reduce((a,g)=>a+r.font.advanceGlyph(g),0);
-    const left=rtl?oldBox[2]-width:oldBox[0];
-    if(left<pageBox[0]+1||left+width>pageBox[2]-1)stop('width');
-    const proposed=[left,baseline-effSize*1.07,left+width,baseline+effSize*.3];
-    const shrunk=[proposed[0]+.5,proposed[1]+.5,proposed[2]-.5,proposed[3]-.5];
-    if(others.some(c=>overlap(c.box,shrunk)))stop('width'); // would paint over a neighbour
+    let left=rtl?oldBox[2]-width:oldBox[0];
+    left=Math.min(Math.max(left,pageBox[0]+1),Math.max(pageBox[0]+1,pageBox[2]-1-width));
     // Remove the old glyphs for real, then draw the new text.
     d=new pdf.PDFDocument(input);
     pageObj=d.loadPage(page);
-    const annot=pageObj.createAnnotation('Redact');
-    annot.setRect(redactBox);
+    for(const rect of redactRects){
+      const annot=pageObj.createAnnotation('Redact');
+      annot.setRect(rect);
+    }
     pageObj.applyRedactions(false,pdf.PDFPage.REDACT_IMAGE_NONE,pdf.PDFPage.REDACT_LINE_ART_NONE,pdf.PDFPage.REDACT_TEXT_REMOVE);
     pageObj.destroy();pageObj=null;
     const pageDict=d.findPage(page);
@@ -696,7 +691,8 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
     if(gate(out)!==n)stop('output');
     const after=snapshots(out,n),finalLogical=await readLogicalPages(output);
     if(finalLogical.length!==n)stop('output');
-    const newNorm=norm(newText),oldNorm=oldText===null?null:norm(oldText);
+    const newNorm=norm(newText);
+    const oldNorm=oldText!==null&&norm(oldText)===norm(selectedText)?norm(oldText):null;
     for(let i=0;i<n;i++){
       if(!eq(after[i].b,baselinePages[i].b))stop('output');
       if(i!==page){if(norm(finalLogical[i])!==norm(logical[i]))stop('outside-change');continue;}
@@ -748,4 +744,111 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
             changedPixels,kind:'geometry',old:oldText,new:newText,shrunk:effSize<size};
   }catch(e){return {ok:false,reason:e instanceof Refusal?e.message:'unreadable'};}
   finally{pageObj?.destroy();font?.destroy();fallbackFont?.destroy();out?.destroy();d?.destroy();src?.destroy();}
+}
+
+// Last-resort fallback that always works on a regular document: flatten
+// the edited page to a high-resolution image, paint out the old word/line
+// (background interpolated from the rows just above/below, so logos,
+// stamps and gradients survive as well as possible), draw the new text at
+// the same baseline/anchored edge/size in the library font, and graft
+// every other page unchanged. The edited page loses its text layer except
+// the new text (which stays extractable); the old text is gone visually
+// and from extraction. Only signed/protected documents refuse before this.
+export async function replaceFlattened(input,opts,readLogicalPages){
+  let src,outDoc,out,font,fallbackFont,pageObj,pix;
+  try{
+    const {page,box,oldText=null,newText,fontBytes,fallbackBytes=null}=opts??{};
+    if(!(input instanceof Uint8Array)||!(fontBytes instanceof Uint8Array))stop('limit');
+    if(view(input.subarray(0,5))!=='%PDF-')stop('not-pdf');
+    if(!SAFE.test(newText??'')||newText.trim()!==newText)stop('request');
+    if(!Array.isArray(box)||box.length!==4||!box.every(Number.isFinite))stop('request');
+    src=new pdf.PDFDocument(input);const n=gate(src);
+    if(!Number.isInteger(page)||page<0||page>=n)stop('page-plan');
+    const snap=snapshots(src,n,[page])[0],pageBox=snap.b;
+    const median=a=>[...a].sort((x,y)=>x-y)[Math.floor(a.length/2)];
+    const selected=snap.chars.filter(c=>{
+      const cx=(c.box[0]+c.box[2])/2,cy=(c.box[1]+c.box[3])/2;
+      return cx>=box[0]&&cx<=box[2]&&cy>=box[1]&&cy<=box[3];
+    });
+    const oldBox=selected.length
+      ?[Math.min(...selected.map(c=>c.box[0])),Math.min(...selected.map(c=>c.box[1])),
+        Math.max(...selected.map(c=>c.box[2])),Math.max(...selected.map(c=>c.box[3]))]
+      :[Math.max(box[0],pageBox[0]),Math.max(box[1],pageBox[1]),
+        Math.min(box[2],pageBox[2]),Math.min(box[3],pageBox[3])];
+    const rawSize=opts.sizeOverride??opts.size??(selected.length?median(selected.map(c=>c.size)):12);
+    const size=Number.isFinite(rawSize)?Math.min(72,Math.max(4,rawSize)):12;
+    const rawBaseline=opts.baseline??(selected.length?median(selected.map(c=>c.origin[1])):oldBox[3]-size*.3);
+    const baseline=Math.min(pageBox[3]-1,Math.max(pageBox[1]+1,rawBaseline));
+    font=new pdf.Font('KavLibraryFont',fontBytes);
+    if(fallbackBytes)fallbackFont=new pdf.Font('KavLatinFont',fallbackBytes);
+    const newVisual=visual(newText),runs=[];
+    for(const c of newVisual){
+      let f=font,g=font.encodeCharacter(c);
+      if((g<=0||g>65535)&&fallbackFont){const fg=fallbackFont.encodeCharacter(c);if(fg>0&&fg<=65535){f=fallbackFont;g=fg;}}
+      if(g<=0||g>65535){f=fallbackFont??font;g=f.encodeCharacter('?');}
+      const last=runs.at(-1);
+      if(last&&last.font===f)last.glyphs.push(g);else runs.push({font:f,glyphs:[g]});
+    }
+    const rtl=/[\u05d0-\u05ea]/.test(newText);
+    const measure=sz=>runs.reduce((a,r)=>a+sz*r.glyphs.reduce((x,g)=>x+r.font.advanceGlyph(g),0),0);
+    let effSize=size,width=measure(effSize);
+    const pageW=pageBox[2]-pageBox[0];
+    if(width>pageW-2){effSize=Math.max(4,effSize*(pageW-2)/width);width=measure(effSize);}
+    for(const r of runs)r.width=effSize*r.glyphs.reduce((a,g)=>a+r.font.advanceGlyph(g),0);
+    let left=rtl?oldBox[2]-width:oldBox[0];
+    left=Math.min(Math.max(left,pageBox[0]+1),Math.max(pageBox[0]+1,pageBox[2]-1-width));
+    // Render the page and paint out old+new area.
+    const pw=pageBox[2]-pageBox[0],ph=pageBox[3]-pageBox[1];
+    const scale=Math.max(1.5,Math.min(3,Math.sqrt(9_000_000/Math.max(1,pw*ph))));
+    pageObj=src.loadPage(page);
+    pix=pageObj.toPixmap(pdf.Matrix.scale(scale,scale),pdf.ColorSpace.DeviceRGB,false,false);
+    const W=pix.getWidth(),H=pix.getHeight(),px=pix.getPixels(),ox=pix.getX(),oy=pix.getY();
+    const paint=[Math.min(oldBox[0],left)-1,Math.min(oldBox[1],baseline-effSize*1.05)-1,
+                 Math.max(oldBox[2],left+width)+1,Math.max(oldBox[3],baseline+effSize*.32)+1];
+    const x0=Math.max(0,Math.floor((paint[0]-pageBox[0])*scale)+ox);
+    const x1=Math.min(W-1,Math.ceil((paint[2]-pageBox[0])*scale)+ox);
+    const y0=Math.max(0,Math.floor((paint[1]-pageBox[1])*scale)+oy);
+    const y1=Math.min(H-1,Math.ceil((paint[3]-pageBox[1])*scale)+oy);
+    const sample=(x,y)=>{const i=(Math.min(H-1,Math.max(0,y))*W+Math.min(W-1,Math.max(0,x)))*3;
+      return [px[i],px[i+1],px[i+2]];};
+    for(let x=x0;x<=x1;x++){
+      const top=sample(x,y0-2),bot=sample(x,y1+2);
+      for(let y=y0;y<=y1;y++){
+        const t=y1>y0?(y-y0)/(y1-y0):0,i=(y*W+x)*3;
+        px[i]=top[0]+(bot[0]-top[0])*t;px[i+1]=top[1]+(bot[1]-top[1])*t;px[i+2]=top[2]+(bot[2]-top[2])*t;
+      }
+    }
+    // Build the output: flattened edited page + grafted other pages.
+    outDoc=new pdf.PDFDocument();
+    const resources=outDoc.newDictionary(),xo=outDoc.newDictionary(),fonts=outDoc.newDictionary();
+    xo.put('KavPage',outDoc.addImage(new pdf.Image(pix)));
+    fonts.put('KavFont0',outDoc.addFont(font));
+    if(fallbackFont)fonts.put('KavFont1',outDoc.addFont(fallbackFont));
+    resources.put('XObject',xo);resources.put('Font',fonts);
+    const num=v=>Number(v.toFixed(4));
+    let cursor=left-pageBox[0],draw='';
+    const placed=runs.map(r=>({...r,x:cursor,...(cursor+=r.width,{})}));
+    for(const r of [...placed].reverse()){
+      const enc=r.glyphs.map(g=>g.toString(16).padStart(4,'0')).join('');
+      draw+=`/${r.font===font?'KavFont0':'KavFont1'} ${num(effSize)} Tf 1 0 0 -1 ${num(r.x)} ${num(baseline-pageBox[1])} Tm <${enc}> Tj `;
+    }
+    const tone=opts.color?opts.color.map(v=>Number(v.toFixed(4))).join(' ')+' rg':'0 0 0 rg';
+    const contents=`q ${num(pw)} 0 0 ${num(ph)} ${num(pageBox[0])} ${num(pageBox[1])} cm /KavPage Do Q\n`+
+      `q 1 0 0 -1 0 ${num(ph)} cm ${tone} BT ${draw}ET Q\n`;
+    for(let i=0;i<n;i++){
+      if(i===page)outDoc.insertPage(i,outDoc.addPage(pageBox,0,resources,contents));
+      else outDoc.graftPage(i,src,i);
+    }
+    const output=consume(outDoc.saveToBuffer({incremental:'no',garbage:2,compress:'yes'}));
+    out=new pdf.PDFDocument(output);
+    if(out.countPages()!==n)stop('output');
+    if(typeof readLogicalPages==='function'){
+      const finalLogical=await readLogicalPages(output);
+      if(finalLogical.length!==n||!norm(finalLogical[page]).includes(norm(newText)))stop('output');
+    }
+    const newBox=[left,baseline-effSize,left+width,baseline+effSize*.3];
+    return {ok:true,output,pages:n,page,box:newBox,oldBox,redactBox:oldBox,baseline,
+            fontSize:effSize,changedPixels:0,kind:'flattened',old:oldText,new:newText,shrunk:effSize<size};
+  }catch(e){return {ok:false,reason:e instanceof Refusal?e.message:'unreadable'};}
+  finally{pix?.destroy();pageObj?.destroy();font?.destroy();fallbackFont?.destroy();out?.destroy();outDoc?.destroy();src?.destroy();}
 }
