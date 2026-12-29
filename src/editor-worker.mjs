@@ -4,7 +4,7 @@ import * as pdf from 'mupdf';
 import { getDocument,GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import fontRaw from './edit-font.ttf?inline';
-import { gate, LIMITS, Refusal, stop, render, stripDigitalSignature, hasDigitalSignature, replaceLine, replaceLineStyled, replaceAtGeometry, replaceFlattened, locateFullLine, locateWord, wordAt, pageLines, visual } from './engine.mjs';
+import { gate, LIMITS, Refusal, stop, render, stripDigitalSignature, hasDigitalSignature, replaceLine, replaceLineStyled, replaceAtGeometry, replaceFlattened, locateFullLine, locateWord, wordAt, pageLines, pageWords, visual } from './engine.mjs';
 import { fontBytes, closestFont, latinCompanion } from './fonts.mjs';
 import { inventory,plainText } from './document-info.mjs';
 import { localSearch } from './search-local.mjs';
@@ -123,7 +123,7 @@ async function edit(bytes,steps,extra){
      const [sans,sansBold,serif,serifBold,latin,latinBold,latinSerif,latinSerifBold]=await Promise.all(
        ['sans','sans-bold','serif','serif-bold','latin-sans','latin-sans-bold','latin-serif','latin-serif-bold'].map(fontBytes));
      const opts={page:hit,box:target.geometry.box,baseline:target.geometry.baseline,
-       size:target.geometry.size,oldText:target.old,newText:target.replacement,
+       size:target.geometry.size,oldText:target.geometry.scan?null:target.old,newText:target.replacement,
        rtl:target.geometry.rtl,delete:!!step.delete,
        fontBytes:bytes,fallbackBytes:step.fallbackBytes??await fontBytes(latinCompanion(chosenId)),
        fontSet:{sans,sansBold,serif,serifBold,latin,latinBold,latinSerif,latinSerifBold},
@@ -163,7 +163,7 @@ async function edit(bytes,steps,extra){
        if(bytes)out=await replaceLineStyled(working,target.old,target.replacement,reader,hit,bytes,null,await fontBytes(latinCompanion(closestFont(''))));
      }
    }
-   if(out.ok)changes.push({kind:'replace',id:ids[hit],old:target.old,next:target.replacement,title:target.title??false});
+   if(out.ok)changes.push({kind:'replace',id:ids[hit],old:target.geometry?.scan?'טקסט סרוק':target.old,next:target.replacement,title:target.title??false});
   }else if(step.kind==='blank'||step.kind==='duplicate'){
    if(steps.length!==1)return requestRefusal('request',j);
    out=await runOperation(sources,{kind:step.kind,page:index},reader,font);
@@ -282,6 +282,8 @@ self.onmessage=async({data:m})=>{
   }else if(m.type==='signature-preview'){
    approved(m.bytes);const prev=signaturePreview(m.bytes,m.index,m.box,!!m.trimText);
    result=prev.ok?{ok:true,box:prev.box,png:prev.png}:requestRefusal(prev.reason);
+  }else if(m.type==='words'){
+   approved(m.bytes);result={ok:true,words:pageWords(m.bytes,m.index)};
   }else if(m.type==='lines'){
    approved(m.bytes);result={ok:true,lines:pageLines(m.bytes,m.index)};
   }else if(m.type==='image-info'){result={ok:true,...imageDimensions(m.bytes)};

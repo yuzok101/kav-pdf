@@ -408,7 +408,7 @@ async function openFile(f){
  base=doc={name:f.name,bytes,pages:result.pages,ids,journal:[]};documentId=crypto.randomUUID?.()??null;generation++;
  downloadNameManual=false;$('download-name').value=safeName(f.name);
  showDocumentUI();
- picture('paper',result.png,'תצוגה חזותית של עמוד 1 במסמך המקורי');$('view-status').textContent='עמוד 1 · מקור';
+ picture('paper',result.png,'תצוגה חזותית של עמוד 1 במסמך המקורי');$('view-status').textContent='עמוד 1 · מקור';hoverKey='';refreshHoverWords();
  notice(result.signed?'המסמך נפתח. הוא חתום דיגיטלית — אפשר לערוך, והחתימה הדיגיטלית תוסר מהעותק הערוך.':'המסמך נפתח. אפשר ללחוץ על מילה, שורה או חתימה ולשנות.');$('doc-title').focus();
 }
 function labelIndex(i){return `עמוד ${i+1}`;}
@@ -429,6 +429,7 @@ function refresh(){
  statusUI();
 }
 async function showPage(){
+ scanManual=false;
  if(!doc)return;clearText();document.querySelectorAll('.sig-choice').forEach(el=>el.remove());statusUI();const tick=++viewEpoch, selected=doc.ids[selection], where=showSource?base:doc,index=showSource?where.ids.findIndex(x=>x.key===selected.key):selection;
  document.documentElement.style.setProperty('--page-aspect',String(doc.pages[selection].width/doc.pages[selection].height));
  $('source-toggle').setAttribute('aria-pressed',String(showSource));$('source-toggle').textContent=showSource?'חזרה לטיוטה':'מקור';
@@ -436,7 +437,7 @@ async function showPage(){
  if(index<0){$('view-status').textContent='לעמוד שנוסף אין תצוגה במסמך המקורי.';return;}
  $('view-status').textContent=`${labelIndex(index)} · ${where===base?'מקור':'טיוטה'}`;
  const r=await query('page',{bytes:where.bytes,index});if(tick!==viewEpoch)return;
- if(r.ok){picture('paper',r.png,`תצוגה חזותית של עמוד ${index+1} ${where===base?'במקור':'בטיוטה'}`);highlightPaper();}
+ if(r.ok){picture('paper',r.png,`תצוגה חזותית של עמוד ${index+1} ${where===base?'במקור':'בטיוטה'}`);highlightPaper();refreshHoverWords();}
  else $('view-status').textContent=messages[r.reason]??messages.render;
 }
 function changeLine(x){
@@ -756,7 +757,8 @@ $('page-prev').onclick=()=>goToPage(selection-1);
 $('page-next').onclick=()=>goToPage(selection+1);
 $('page-side-prev').onclick=()=>goToPage(selection-1);
 $('page-side-next').onclick=()=>goToPage(selection+1);
-const levels=[75,100,125,150,200];function changeZoom(delta){zoom=levels[Math.min(levels.length-1,Math.max(0,levels.indexOf(zoom)+delta))];$('paper-inner').className=`zoom${zoom}`;$('zoom-value').textContent=`${zoom}%`;}
+const levels=[50,75,100,125,150,200,300];function changeZoom(delta){zoom=levels[Math.min(levels.length-1,Math.max(0,levels.indexOf(zoom)+delta))];$('paper-inner').className=`zoom${zoom}`;$('zoom-value').textContent=`${zoom}%`;}
+document.querySelector('.paper-canvas').addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();changeZoom(e.deltaY<0?1:-1);},{passive:false});
 $('zoom-in').onclick=()=>changeZoom(1);$('zoom-out').onclick=()=>changeZoom(-1);
 for(const b of q('[data-example]'))b.onclick=()=>{$('instruction').value=b.dataset.example;cleanProposal();$('instruction').focus();};
 function changedInput(){
@@ -842,12 +844,15 @@ function logicalWordAndLine(hit){
   }
   return null;
 }
-function markSelection(box){
+let hoverBox=null;
+function markSelection(box,kind='selected'){
  const el=$('paper-highlight');el.replaceChildren();el.setAttribute('hidden','');
+ hoverBox=kind==='hover'?box:null;
  if(!doc||!box)return;
  const p=doc.pages[selection];
  el.setAttribute('viewBox',`0 0 ${p.width} ${p.height}`);
  const marker=document.createElementNS('http://www.w3.org/2000/svg','rect');
+ if(kind==='hover')marker.setAttribute('class','hover');
  const pad=2;
  for(const [k,v] of Object.entries({x:Math.max(0,box[0]-pad),y:Math.max(0,box[1]-pad),width:box[2]-box[0]+pad*2,height:box[3]-box[1]+pad*2,rx:2}))marker.setAttribute(k,v);
  el.append(marker);el.removeAttribute('hidden');
@@ -855,6 +860,15 @@ function markSelection(box){
 function wordMode(mode){
  if(!wordTarget)return;
  wordTarget.mode=mode;
+ if(mode==='scan'){
+  $('word-title').textContent='כתיבה מחדש על סריקה';
+  $('word-text-label').textContent='הטקסט החדש';
+  $('word-delete-btn').textContent='מחיקת האזור';
+  $('word-text').value='';
+  $('word-line-btn').hidden=true;$('word-word-btn').hidden=true;
+  markSelection(wordTarget.box);
+  $('word-text').focus();return;
+ }
  const line=mode==='line';
  const noun=line?'שורה':wordTarget.isDate?(wordTarget.dateKind==='time'?'שעה':'תאריך'):'מילה';
  $('word-title').textContent=`שינוי ${noun}`;
@@ -881,8 +895,10 @@ async function openWordEdit(hit,mode='word'){
 }
 $('word-line-btn').onclick=()=>wordMode('line');
 $('word-word-btn').onclick=()=>wordMode('word');
+let suppressClickUntil=0,scanManual=false;
 $('paper-inner').addEventListener('click',async e=>{
-  if(sigPlacing||sigManual)return; // drag handlers own the pointer now
+  if(Date.now()<suppressClickUntil)return;
+  if(sigPlacing||sigManual||scanManual)return; // drag handlers own the pointer now
   if(proposal){notice('אשרו או בטלו את השינוי הנוכחי קודם.');return;}
   if(!doc||phase||showSource||$('paper').hidden)return;
   const rect=$('paper').getBoundingClientRect();if(!rect.width)return;
@@ -896,17 +912,24 @@ $('paper-inner').addEventListener('click',async e=>{
   const r=await query('word',{bytes:doc.bytes,index:selection,x,y},12000);
   if(stamp!==generation||!doc)return;
   if(!r.ok){
-    notice('לא נמצאה מילה קריאה במקום הזה. אפשר ללחוץ על מילה אחרת. לחתימה: לחצו על כפתור „חתימה” למעלה.',true);return;
+    // No readable word there. On a page with no text layer (a scan) arm
+    // area selection so the user drags a frame around the scanned text
+    // and rewrites it in place. On a text page do NOT arm it: the next
+    // click must stay a normal word click. The menu button arms it
+    // manually for a scanned area inside a text page.
+    if(!doc.pages[selection].text||!hoverWords.length)startScanManual(true);
+    else notice('לא נמצאה מילה קריאה במקום הזה. לחצו על המילה או קרוב אליה — היא תודגש במעבר העכבר. לטקסט סרוק: „כתיבה מחדש על סריקה” בתפריט ☰.',true);
+    return;
   }
   openWordEdit(r);
 });
 $('word-cancel').onclick=()=>{$('word-dialog').close();markSelection(null);};
 $('word-delete-btn').onclick=async()=>{
   if(!wordTarget)return;
-  const line=wordTarget.mode==='line';
-  const current=line?wordTarget.line:wordTarget.word;
+  const line=wordTarget.mode==='line',scan=wordTarget.mode==='scan';
+  const current=scan?'טקסט סרוק':line?wordTarget.line:wordTarget.word;
   const step={kind:'replace',page:wordTarget.page,old:current,replacement:'',delete:true,
-    geometry:{box:line?wordTarget.lineBox:wordTarget.box,baseline:wordTarget.baseline,size:wordTarget.size,mode:wordTarget.mode,fontName:wordTarget.fontName??'',rtl:wordTarget.rtlLine}};
+    geometry:{box:line?wordTarget.lineBox:wordTarget.box,baseline:wordTarget.baseline,size:wordTarget.size,mode:scan?'word':wordTarget.mode,scan,fontName:wordTarget.fontName??'',rtl:wordTarget.rtlLine}};
   $('word-dialog').close();markSelection(null);
   await setPlan([step],'word-edit');
   if(proposal?.origin==='word-edit'){compareMode('after');await prepare();}
@@ -915,10 +938,11 @@ $('word-form').addEventListener('submit',async e=>{
   e.preventDefault();
   if(!wordTarget)return;
   const next=$('word-text').value.trim();
-  const current=wordTarget.mode==='line'?wordTarget.line:wordTarget.word;
+  const scan=wordTarget.mode==='scan';
+  const current=scan?'':wordTarget.mode==='line'?wordTarget.line:wordTarget.word;
   if(!next||next===current){$('word-dialog').close();markSelection(null);return;}
-  const step={kind:'replace',page:wordTarget.page,old:current,replacement:next,
-    geometry:{box:wordTarget.mode==='line'?wordTarget.lineBox:wordTarget.box,baseline:wordTarget.baseline,size:wordTarget.size,mode:wordTarget.mode,fontName:wordTarget.fontName??'',rtl:wordTarget.rtlLine}};
+  const step={kind:'replace',page:wordTarget.page,old:scan?'טקסט סרוק':current,replacement:next,
+    geometry:{box:wordTarget.mode==='line'?wordTarget.lineBox:wordTarget.box,baseline:wordTarget.baseline,size:wordTarget.size,mode:scan?'word':wordTarget.mode,scan,fontName:wordTarget.fontName??'',rtl:wordTarget.rtlLine}};
   const fontId=$('word-font').value;
   if(fontId&&fontId!=='original'){
     step.fontId=fontId;
@@ -951,6 +975,58 @@ async function refreshLineList(){
   if(!r.lines.length)box.append(node('p','לא נמצא טקסט קריא בעמוד הזה.','small'));
 }
 $('line-list-box').addEventListener('toggle',e=>{if(e.target.open)refreshLineList();});
+
+// ---- Hover/touch highlight + scanned-area rewrite ----
+// Word boxes of the shown page, fetched once per page, so moving the
+// mouse (or touching) highlights exactly the word a click would pick —
+// in a dense table you see the target before you click.
+let hoverWords=[],hoverKey='';
+async function refreshHoverWords(){
+ if(!doc||showSource){hoverWords=[];hoverKey='';return;}
+ const key=generation+':'+selection;
+ if(key===hoverKey)return;
+ hoverKey=key;
+ const r=await query('words',{bytes:doc.bytes,index:selection},12000);
+ if(hoverKey===key&&r.ok)hoverWords=r.words;
+}
+function nearestHover(x,y){
+ let best=null;
+ for(const w of hoverWords){
+  const dx=Math.max(w.box[0]-x,0,x-w.box[2]),dy=Math.max(w.box[1]-y,0,y-w.box[3]);
+  const score=Math.hypot(dx/Math.max(44,(w.size||10)*5),dy/Math.max(16,(w.size||10)*1.8))*(w.isDate?.8:1);
+  if(score<=1&&(!best||score<best.score))best={w,score};
+ }
+ return best?.w??null;
+}
+function hoverAt(e){
+ if(!doc||phase||proposal||showSource||sigPlacing||sigManual||scanManual||$('paper').hidden||$('word-dialog').open)return;
+ const rect=$('paper').getBoundingClientRect();if(!rect.width)return;
+ const p=doc.pages[selection];
+ const x=(e.clientX-rect.left)/rect.width*p.width,y=(e.clientY-rect.top)/rect.height*p.height;
+ const hit=nearestHover(x,y);
+ if(hit){if(!hoverBox||hoverBox!==hit.box)markSelection(hit.box,'hover');}
+ else if(hoverBox)markSelection(null);
+}
+$('paper-inner').addEventListener('pointermove',hoverAt);
+$('paper-inner').addEventListener('pointerdown',hoverAt);
+$('paper-inner').addEventListener('pointerleave',()=>{if(hoverBox)markSelection(null);});
+function startScanManual(fromMiss=false){
+ if(!doc||phase||proposal){if(proposal)notice('אשרו או בטלו את השינוי הנוכחי קודם.');return;}
+ scanManual=true;markSelection(null);
+ $('more-work').open=false;
+ notice(fromMiss?'לא נמצאה מילה קריאה במקום הזה. אם זה טקסט סרוק, גררו מסגרת סביבו כדי לכתוב אותו מחדש באותו מקום. לחתימה: כפתור „חתימה” למעלה.'
+   :'גררו מסגרת סביב הטקסט הסרוק כדי לכתוב אותו מחדש באותו מקום ובאותו גודל בערך.');
+ document.querySelector('.paper-canvas')?.scrollIntoView({block:'center'});
+}
+function openScanEdit(box){
+ const size=Math.min(72,Math.max(6,(box[3]-box[1])*.82));
+ wordTarget={word:'',line:'',page:selection,size,baseline:box[3]-size*.28,box,lineBox:box,mode:'scan',fontName:'',bold:false,isDate:false,rtlLine:true};
+ $('word-line').textContent='האזור שסימנתם ייכתב מחדש באותו מקום ובאותו גודל בערך, בלי OCR. אפשר לשנות פונט וגודל למטה.';
+ $('word-font').value='original';$('word-size').value='';
+ $('word-size').placeholder=`לפי האזור (${Math.round(size*10)/10})`;
+ $('word-dialog').showModal();wordMode('scan');
+}
+$('scan-area').onclick=()=>startScanManual();
 
 // ---- Signature: click it, copy/move/delete, drag to place ----
 // Detection lives in the worker (signature.mjs). Here: dialog with a
@@ -1022,6 +1098,7 @@ function clearSigChoices(){document.querySelectorAll('.sig-choice').forEach(el=>
 // signatures are highlighted on the document, tap one to choose it.
 // Nothing detected -> manual area selection, never a refusal.
 $('signature-btn').onclick=async()=>{
+  scanManual=false;
   if(!doc||phase)return;
   if(proposal){notice('אשרו או בטלו את השינוי הנוכחי קודם.');return;}
   if(document.querySelector('.sig-choice')){
@@ -1135,10 +1212,10 @@ $('sig-page-next').onclick=()=>sigGoPage(1);
             y:(e.clientY-rect.top)/rect.height*p.height,p};
   };
   inner.addEventListener('pointerdown',e=>{
-    if(sigManual){
+    if(sigManual||scanManual){
       if(!doc||phase||showSource)return;
       const pt=toPoints(e);
-      drag={kind:'manual',x0:pt.x,y0:pt.y};
+      drag={kind:scanManual?'scan':'manual',x0:pt.x,y0:pt.y};
       const el=sigOverlay();el.querySelector('img').removeAttribute('src');
       el.hidden=false;el.classList.add('manual');
       inner.setPointerCapture(e.pointerId);
@@ -1156,7 +1233,7 @@ $('sig-page-next').onclick=()=>sigGoPage(1);
   inner.addEventListener('pointermove',e=>{
     if(!drag||!doc)return;
     const pt=toPoints(e),p=pt.p;
-    if(drag.kind==='manual'){
+    if(drag.kind==='manual'||drag.kind==='scan'){
       const el=sigOverlay();
       const x=Math.min(drag.x0,pt.x),y=Math.min(drag.y0,pt.y);
       const w=Math.abs(pt.x-drag.x0),h=Math.abs(pt.y-drag.y0);
@@ -1182,8 +1259,17 @@ $('sig-page-next').onclick=()=>sigGoPage(1);
   const finish=async()=>{
     if(!drag)return;
     const was=drag;drag=null;
+    if(was.kind==='scan'){
+      scanManual=false;suppressClickUntil=Date.now()+500;
+      const el=sigOverlay();el.hidden=true;el.classList.remove('manual');
+      const box=was.box;
+      if(!box||box[2]-box[0]<16||box[3]-box[1]<8){
+        notice('האזור קטן מדי. גררו מסגרת סביב הטקסט הסרוק.',true);return;
+      }
+      openScanEdit(box);return;
+    }
     if(was.kind!=='manual')return;
-    sigManual=false;
+    sigManual=false;suppressClickUntil=Date.now()+500;
     const el=sigOverlay();el.hidden=true;el.classList.remove('manual');
     const box=was.box;
     if(!box||box[2]-box[0]<16||box[3]-box[1]<8){
@@ -1205,6 +1291,7 @@ $('sig-page-next').onclick=()=>sigGoPage(1);
   inner.addEventListener('pointercancel',finish);
 })();
 function startSigManual(){
+  scanManual=false;
   if(!doc||phase||proposal){if(proposal)notice('אשרו או בטלו את השינוי הנוכחי קודם.');return;}
   sigManual=true;
   $('more-work').open=false;

@@ -125,9 +125,9 @@
         <p class="click-hint">לחצו על מילה או שורה לשינוי. לחתימה: כפתור „חתימה” למעלה</p>
         <div class="actions zoom-bar">
           <button class="secondary" type="button" id="source-toggle" aria-pressed="false" disabled>מקור</button>
-          <button class="secondary" type="button" id="zoom-out" aria-label="הקטנת תצוגה">−</button>
+          <button class="secondary" type="button" id="zoom-out" aria-label="הקטנת תצוגה" title="הקטנה (גם Ctrl+גלגלת)">−</button>
           <output id="zoom-value">100%</output>
-          <button class="secondary" type="button" id="zoom-in" aria-label="הגדלת תצוגה">+</button>
+          <button class="secondary" type="button" id="zoom-in" aria-label="הגדלת תצוגה" title="הגדלה (גם Ctrl+גלגלת)">+</button>
         </div>
       </div>
       <div id="page-region" class="page-nav" aria-labelledby="pages-title">
@@ -165,6 +165,7 @@
 
     <div class="actions sig-tools">
       <button type="button" class="secondary" id="sig-manual">בחירת אזור חתימה ידנית</button>
+      <button type="button" class="secondary" id="scan-area">כתיבה מחדש על סריקה (בחירת אזור)</button>
       <span class="small">אם החתימה לא זוהתה לבד, גררו מסגרת סביבה.</span>
     </div>
     <div class="actions history-bar">
@@ -305,7 +306,7 @@
 
 </section>
 </main>
-<footer>אין חשבון ואין העלאת קבצים. סריקות אינן הופכות לטקסט שניתן לערוך. <a href="./source.html">קוד מקור ורישיונות</a></footer>
+<footer>אין חשבון ואין העלאת קבצים. בסריקה אפשר לסמן אזור ולכתוב אותו מחדש באותו מקום. <a href="./source.html">קוד מקור ורישיונות</a></footer>
 
 <dialog id="word-dialog" aria-labelledby="word-title">
   <h2 id="word-title">שינוי מילה</h2>

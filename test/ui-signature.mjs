@@ -133,6 +133,8 @@ try{
     ?await dsk.p.locator('#signature-title').innerText():'';
   assert.notEqual(logoTitle,'חתימה','logo must not auto-select, got: '+logoTitle);
   if(logoTitle)await dsk.p.locator('#sig-cancel').click();
+  // Generous nearest-word click may open word editing near the logo; close it.
+  if(await dsk.p.locator('#word-dialog[open]').count())await dsk.p.locator('#word-cancel').click();
   // Vector signature on page 2 via page chip, copy back to page 1.
   await dsk.p.locator('#page-list button').nth(1).click();
   await dsk.p.waitForTimeout(700);
@@ -232,6 +234,7 @@ try{
   await clickPdf(tbl.p,160,632);
   await tbl.p.waitForTimeout(1500);
   assert.equal(await tbl.p.locator('#signature-dialog[open]').count(),0,'plain tap on signature graphic does not open signature');
+  if(await tbl.p.locator('#word-dialog[open]').count())await tbl.p.locator('#word-cancel').click();
   // Dedicated button highlights it; dialog defaults to only-signature.
   await tbl.p.locator('#signature-btn').click();
   await tbl.p.locator('.sig-choice').first().waitFor({timeout:15000});

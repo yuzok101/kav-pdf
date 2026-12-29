@@ -248,3 +248,25 @@ body.approving .paper-canvas{max-height:calc(100dvh - 300px)}
 #more-work[open] button{min-height:48px}
 #more-work[open] .actions{flex-wrap:wrap}
 #more-work[open] .sig-tools button,#more-work[open] .history-bar button{flex:1 1 100%}
+
+/* 2026-12-29 dense-table round: hover highlight, desktop document fills
+   the screen (fit width, tall page scrolls inside the canvas), no huge
+   empty margins. Mobile layout unchanged. */
+#paper-highlight rect.hover{fill:#2e9e6b38;stroke:#0a5548;stroke-width:2.2}
+#paper-inner{touch-action:pan-x pan-y}
+@media(min-width:771px){
+ body.doc-open main{width:min(100% - 1.2rem,1560px)}
+ body.doc-open .notice{margin:.4rem 0;padding:.4rem .8rem}
+ .viewer-head{margin:.15rem 0}
+ .page-nav{margin:.25rem 0}
+ .paper-canvas{height:calc(100dvh - 232px);max-height:none;min-height:20rem;padding:.7rem}
+ body.approving .paper-canvas{height:calc(100dvh - 300px)}
+ #paper-inner{width:min(100%,1280px)}
+ #paper-inner.zoom50{width:50%}
+ #paper-inner.zoom75{width:75%}
+ #paper-inner.zoom100{width:min(100%,1280px)}
+ #paper-inner.zoom125{width:125%}
+ #paper-inner.zoom150{width:150%}
+ #paper-inner.zoom200{width:200%}
+ #paper-inner.zoom300{width:300%}
+}

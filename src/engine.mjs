@@ -296,7 +296,7 @@ function span(s,target){
   for(const {dir,w,chars} of s.lines){
     // Use the physical sequence along the rendered baseline. Do not infer bidi
     // from MuPDF's mixed-run reading order; independently verify logical order.
-    if(w!==0||!((Math.abs(dir[0]-1)<.001&&Math.abs(dir[1])<.001)||(Math.abs(dir[1]-1)<.001&&Math.abs(dir[0])<.001)))continue;
+    if(w!==0||!((Math.abs(Math.abs(dir[0])-1)<.001&&Math.abs(dir[1])<.001)||(Math.abs(dir[1]-1)<.001&&Math.abs(dir[0])<.001)))continue;
     const proj=x=>x.origin[0]*dir[0]+x.origin[1]*dir[1];
     const perp=x=>-x.origin[0]*dir[1]+x.origin[1]*dir[0];
     const seq=[...chars].sort((a,b)=>proj(a)-proj(b));
@@ -521,9 +521,17 @@ function mergedLines(s){
   // word is the whole word, not one fragment of it.
   const groups=[];
   for(const {dir,w,chars} of s.lines){
-    if(w!==0||Math.abs(dir[0]-1)>.001||Math.abs(dir[1])>.001||!chars.length)continue;
+    // Real Hebrew form generators emit RTL lines with direction (-1,0),
+    // vertical writing-mode flags, or slightly off-axis matrices;
+    // skipping them made every word unclickable at any zoom (2026-12-29).
+    // Accept anything roughly horizontal; grouping is by baseline anyway.
+    if(!chars.length||!(Math.abs(dir[0])>.9&&Math.abs(dir[1])<.1||dir[0]===0&&dir[1]===0))continue;
     const base=chars[0].origin[1];
-    let g=groups.find(g=>Math.abs(g.baseline-base)<=2);
+    // Fragmented runs of one line can sit a few points off the shared
+    // baseline in dense forms; tolerate by font size, still far below
+    // any real row spacing so neighbouring rows never merge.
+    const tol=Math.min(4,Math.max(2,(chars[0].size||10)*.4));
+    let g=groups.find(g=>Math.abs(g.baseline-base)<=tol);
     if(!g){g={baseline:base,chars:[]};groups.push(g);}
     g.chars.push(...chars);
   }
@@ -542,78 +550,102 @@ function mergedLines(s){
            Math.max(...seq.map(c=>c.box[2])),Math.max(...seq.map(c=>c.box[3]))]};
   }).sort((a,b)=>a.baseline-b.baseline);
 }
-export function wordAt(input,pageIndex,x,y){
+// Candidates of one merged line: every word and every date/time unit,
+// with glyph geometry and logical-order text.
+function lineCandidates(line){
+  const {seq,box,size}=line;
+  let phys='';const glyphAt=[];
+  seq.forEach((c,i)=>{
+    if(i&&c.c!==' '&&seq[i-1].c!==' '&&c.box[0]-seq[i-1].box[2]>size*.35){phys+=' ';glyphAt.push(null);}
+    phys+=c.c;glyphAt.push(c);
+  });
+  const rtlLine=/[\u05d0-\u05ea]/.test(phys);
+  const levels=bidi.getEmbeddingLevels(phys,rtlLine?'rtl':'ltr');
+  const order=bidi.getReorderedIndices(phys,levels); // logical pos -> phys index
+  const logical=order.map(i=>phys[i]).join('');
+  const collapse=t=>t.replace(/\s+/gu,' ').trim();
+  const spanBox=glyphs=>[Math.min(...glyphs.map(c=>c.box[0])),Math.min(...glyphs.map(c=>c.box[1])),
+                          Math.max(...glyphs.map(c=>c.box[2])),Math.max(...glyphs.map(c=>c.box[3]))];
+  const build=(glyphs,date)=>{
+    const hit=[...glyphs].sort((a,b)=>a.origin[0]-b.origin[0]);
+    const hitSet=new Set(hit);
+    const logicalPositions=order.map((pi,lp)=>glyphAt[pi]&&hitSet.has(glyphAt[pi])?lp:-1).filter(lp=>lp>=0);
+    const logicalWord=date?date.text
+      :logicalPositions.length?collapse(logical.slice(Math.min(...logicalPositions),Math.max(...logicalPositions)+1))
+      :collapse(hit.map(c=>c.c).join(''));
+    const majority=key=>hit.filter(c=>c[key]).length*2>=hit.length;
+    return {word:hit.map(c=>c.c).join(''),box:spanBox(hit),size:hit[0].size,
+            bold:majority('bold'),serif:majority('serif'),
+            fontName:hit.find(c=>c.c.trim())?.fontName??'',color:hit[0].color,
+            line:line.text,lineBox:box,baseline:hit[0].origin[1],
+            logicalWord,logicalLine:collapse(logical),rtlLine,
+            isDate:!!date,dateKind:date?.kind??null};
+  };
+  const candidates=[];
+  const dateSpans=[];
+  for(const span of dateSpansIn(logical)){
+    const glyphs=[...new Set(order.slice(span.start,span.end).map(i=>glyphAt[i]).filter(Boolean))];
+    if(glyphs.length)dateSpans.push({glyphs,text:collapse(span.text),kind:span.kind});
+  }
+  for(const span of dateSpansIn(phys)){
+    const glyphs=[...new Set(glyphAt.slice(span.start,span.end).filter(Boolean))];
+    if(!glyphs.length)continue;
+    const key=glyphs.map(c=>seq.indexOf(c)).sort((a,b)=>a-b).join(',');
+    if(dateSpans.some(d=>d.glyphs.map(c=>seq.indexOf(c)).sort((a,b)=>a-b).join(',')===key))continue;
+    dateSpans.push({glyphs,text:collapse(span.text),kind:span.kind});
+  }
+  for(const d of dateSpans)candidates.push(build(d.glyphs,d));
+  const words=[];let cur=[];
+  for(const c of seq){
+    if(c.c===' '||c.c==='\t'){if(cur.length)words.push(cur);cur=[];continue;}
+    if(cur.length&&c.box[0]-cur.at(-1).box[2]>size*.35){words.push(cur);cur=[];}
+    cur.push(c);
+  }
+  if(cur.length)words.push(cur);
+  for(const wd of words){
+    if(!wd.some(c=>c.c.trim()))continue;
+    candidates.push(build(wd,null));
+  }
+  return candidates;
+}
+function pageCandidates(input,pageIndex){
   let d;
   try{
     d=new pdf.PDFDocument(input);const n=gate(d);
-    if(!Number.isInteger(pageIndex)||pageIndex<0||pageIndex>=n||![x,y].every(Number.isFinite))return null;
+    if(!Number.isInteger(pageIndex)||pageIndex<0||pageIndex>=n)return [];
     const s=snapshots(d,n,[pageIndex])[0];
-    for(const line of mergedLines(s)){
-      const {seq,box,size}=line;
-      if(x<box[0]-2||x>box[2]+2||y<box[1]-3||y>box[3]+3)continue;
-      // Physical (left-to-right as rendered) string + glyph per index;
-      // a wide gap becomes an inserted space with no glyph.
-      let phys='';const glyphAt=[];
-      seq.forEach((c,i)=>{
-        if(i&&c.c!==' '&&seq[i-1].c!==' '&&c.box[0]-seq[i-1].box[2]>size*.35){phys+=' ';glyphAt.push(null);}
-        phys+=c.c;glyphAt.push(c);
-      });
-      const rtlLine=/[\u05d0-\u05ea]/.test(phys);
-      const levels=bidi.getEmbeddingLevels(phys,rtlLine?'rtl':'ltr');
-      const order=bidi.getReorderedIndices(phys,levels); // logical pos -> phys index
-      const logical=order.map(i=>phys[i]).join('');
-      const collapse=t=>t.replace(/\s+/gu,' ').trim();
-      // Date/time spans from both orders, mapped back to glyphs.
-      const dateSpans=[];
-      for(const span of dateSpansIn(logical)){
-        const glyphs=[...new Set(order.slice(span.start,span.end).map(i=>glyphAt[i]).filter(Boolean))];
-        if(glyphs.length)dateSpans.push({glyphs,text:collapse(span.text),kind:span.kind});
-      }
-      for(const span of dateSpansIn(phys)){
-        const glyphs=[...new Set(glyphAt.slice(span.start,span.end).filter(Boolean))];
-        if(!glyphs.length)continue;
-        const key=glyphs.map(c=>seq.indexOf(c)).sort((a,b)=>a-b).join(',');
-        if(dateSpans.some(d=>d.glyphs.map(c=>seq.indexOf(c)).sort((a,b)=>a-b).join(',')===key))continue;
-        // Physical numeric date: its logical text is the same string.
-        dateSpans.push({glyphs,text:collapse(span.text),kind:span.kind});
-      }
-      const spanBox=glyphs=>[Math.min(...glyphs.map(c=>c.box[0])),Math.min(...glyphs.map(c=>c.box[1])),
-                              Math.max(...glyphs.map(c=>c.box[2])),Math.max(...glyphs.map(c=>c.box[3]))];
-      // A click anywhere inside a date's box (digit, separator, month
-      // name, or the gap between parts) selects the whole date.
-      const dateHit=dateSpans
-        .map(d=>({...d,box:spanBox(d.glyphs)}))
-        .filter(d=>x>=d.box[0]-2&&x<=d.box[2]+2)
-        .sort((a,b)=>(a.box[2]-a.box[0])-(b.box[2]-b.box[0]))[0]??null;
-      const words=[];let cur=[];
-      for(const c of seq){
-        if(c.c===' '||c.c==='\t'){if(cur.length)words.push(cur);cur=[];continue;}
-        if(cur.length&&c.box[0]-cur.at(-1).box[2]>size*.35){words.push(cur);cur=[];}
-        cur.push(c);
-      }
-      if(cur.length)words.push(cur);
-      const wordHit=words.find(wd=>x>=wd[0].box[0]-2&&x<=wd.at(-1).box[2]+2)
-        ??words.reduce((best,wd)=>{const cx=(wd[0].box[0]+wd.at(-1).box[2])/2;
-          return !best||Math.abs(cx-x)<best.d?{wd,d:Math.abs(cx-x)}:best;},null)?.wd;
-      const hit=dateHit?[...dateHit.glyphs].sort((a,b)=>a.origin[0]-b.origin[0]):wordHit;
-      if(!hit?.length)return null;
-      const wbox=spanBox(hit);
-      const majority=(key)=>hit.filter(c=>c[key]).length*2>=hit.length;
-      // Logical text of exactly these glyphs, via the bidi index mapping.
-      const hitSet=new Set(hit);
-      const logicalPositions=order.map((pi,lp)=>glyphAt[pi]&&hitSet.has(glyphAt[pi])?lp:-1).filter(lp=>lp>=0);
-      const logicalWord=dateHit?dateHit.text
-        :logicalPositions.length?collapse(logical.slice(Math.min(...logicalPositions),Math.max(...logicalPositions)+1))
-        :collapse(hit.map(c=>c.c).join(''));
-      return {word:hit.map(c=>c.c).join(''),box:wbox,size:hit[0].size,
-              bold:majority('bold'),serif:majority('serif'),
-              fontName:hit.find(c=>c.c.trim())?.fontName??'',color:hit[0].color,
-              line:line.text,lineBox:box,baseline:hit[0].origin[1],
-              logicalWord,logicalLine:collapse(logical),rtlLine,
-              isDate:!!dateHit,dateKind:dateHit?.kind??null};
-    }
-    return null;
-  }catch{return null;}finally{d?.destroy();}
+    return mergedLines(s).flatMap(lineCandidates);
+  }catch{return [];}finally{d?.destroy();}
+}
+// Generous click tolerance, scaled by font size (Yoni 2026-12-29: a click
+// near a small word in a dense table — cell padding, between rows, a few
+// points off the glyphs, at any zoom — must pick the nearest word, never
+// refuse). Score 0 = inside the box; <=1 = near enough. A far click in
+// empty space still finds nothing instead of inventing a word.
+export function wordDistance(box,size,x,y){
+  const dx=Math.max(box[0]-x,0,x-box[2]),dy=Math.max(box[1]-y,0,y-box[3]);
+  const xTol=Math.max(44,(size||10)*5),yTol=Math.max(16,(size||10)*1.8);
+  return Math.hypot(dx/xTol,dy/yTol);
+}
+export function wordAt(input,pageIndex,x,y){
+  if(![x,y].every(Number.isFinite))return null;
+  let best=null;
+  for(const cand of pageCandidates(input,pageIndex)){
+    // Dates win over their own digit fragments at the same distance.
+    const score=wordDistance(cand.box,cand.size,x,y)*(cand.isDate?.8:1);
+    if(score<=1&&(!best||score<best.score))best={cand,score};
+  }
+  return best?.cand??null;
+}
+// Word boxes of a page for hover/touch highlight before the click.
+// Words inside a date unit are replaced by the whole date box.
+export function pageWords(input,pageIndex){
+  const all=pageCandidates(input,pageIndex);
+  const dates=all.filter(c=>c.isDate);
+  return all.filter(c=>c.isDate||!dates.some(d=>
+    c.box[0]>=d.box[0]-1&&c.box[2]<=d.box[2]+1&&c.box[1]>=d.box[1]-2&&c.box[3]<=d.box[3]+2))
+    .map(({box,size,logicalWord,isDate})=>({box,size,logicalWord,isDate}))
+    .slice(0,4000);
 }
 export function pageLines(input,pageIndex){
   let d;
