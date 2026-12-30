@@ -436,9 +436,9 @@ export async function replaceLine(input, old, replacement, readLogicalPages, onl
   }catch(e){return {ok:false,reason:e instanceof Refusal?e.message:'unreadable'};}
   finally{out?.destroy();d?.destroy();src?.destroy();}
 }
-export function render(bytes,index){
+export function render(bytes,index,scale=1.25){
   const d=new pdf.PDFDocument(bytes);let page,pix;
-  try{gate(d);page=d.loadPage(index); const b=page.getBounds(); if(Math.ceil(b[2]-b[0])*Math.ceil(b[3]-b[1])>LIMITS.pixels)stop('limit'); pix=page.toPixmap(pdf.Matrix.scale(1.25,1.25),pdf.ColorSpace.DeviceRGB,false,false); return Uint8Array.from(pix.asPNG());}
+  try{gate(d);page=d.loadPage(index); const b=page.getBounds(); if(Math.ceil(b[2]-b[0])*Math.ceil(b[3]-b[1])>LIMITS.pixels)stop('limit'); pix=page.toPixmap(pdf.Matrix.scale(scale,scale),pdf.ColorSpace.DeviceRGB,false,false); return Uint8Array.from(pix.asPNG());}
   finally{pix?.destroy();page?.destroy();d.destroy();}
 }
 

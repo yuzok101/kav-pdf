@@ -168,6 +168,14 @@
       <button type="button" class="secondary" id="scan-area">כתיבה מחדש על סריקה (בחירת אזור)</button>
       <span class="small">אם החתימה לא זוהתה לבד, גררו מסגרת סביבה.</span>
     </div>
+    <details id="learn-panel" class="panel local-search">
+      <summary>מה למדתי</summary>
+      <p class="small">העורך לומד מכל דף איך לזהות מילים טוב יותר. הכול נשמר רק במכשיר הזה — שום מסמך ושום תוכן לא נשלח לשום שרת.</p>
+      <div id="learn-summary" class="small" role="status"></div>
+      <div class="actions">
+        <button type="button" class="secondary" id="learn-clear">מחיקת הלמידה</button>
+      </div>
+    </details>
     <div class="actions history-bar">
       <p id="history-status" class="small"></p>
       <button id="history-clear" type="button" class="secondary" disabled>נקו היסטוריית ביטול</button>
@@ -306,7 +314,7 @@
 
 </section>
 </main>
-<footer>אין חשבון ואין העלאת קבצים. בסריקה אפשר לסמן אזור ולכתוב אותו מחדש באותו מקום. <a href="./source.html">קוד מקור ורישיונות</a></footer>
+<footer>אין חשבון ואין העלאת קבצים. בסריקה מזהים אותיות עבריות מקומית במכשיר, והעורך לומד מכל דף איך לזהות טוב יותר — הכול נשאר במכשיר. <a href="./source.html">קוד מקור ורישיונות</a></footer>
 
 <dialog id="word-dialog" aria-labelledby="word-title">
   <h2 id="word-title">שינוי מילה</h2>

@@ -245,6 +245,8 @@ self.onmessage=async({data:m})=>{
      ...(decrypted?{bytes}:{})};
   }else if(m.type==='page'){
    approved(m.bytes);result={ok:true,png:render(m.bytes,m.index)};
+  }else if(m.type==='page-hi'){ // sharp render for local OCR only
+   approved(m.bytes);result={ok:true,png:render(m.bytes,m.index,3)};
   }else if(m.type==='outline'){
    if(!advanced)stop('request');approved(m.bytes);const d=new pdf.PDFDocument(m.bytes);try{result={ok:true,...readOutlines(d)};}finally{d.destroy();}
   }else if(m.type==='inventory'){

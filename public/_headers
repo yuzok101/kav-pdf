@@ -20,3 +20,12 @@
   Content-Type: font/ttf
 /boot-watchdog.js
   Content-Type: text/javascript; charset=utf-8
+/ocr/*.js
+  Content-Type: text/javascript; charset=utf-8
+  Cache-Control: public, max-age=604800
+/ocr/*.wasm
+  Content-Type: application/wasm
+  Cache-Control: public, max-age=604800
+/ocr/*.gz
+  Content-Type: application/gzip
+  Cache-Control: public, max-age=604800

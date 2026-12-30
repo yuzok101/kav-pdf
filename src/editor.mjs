@@ -7,6 +7,8 @@ import { draftStatus,loadDraft,saveDraft,removeDraft,fingerprint } from './devic
 import { knownXmp } from './xmp-report.mjs';
 import { setupPad } from './draw-pad.mjs';
 import { FONTS, fontBytes, latinCompanion } from './fonts.mjs';
+import { recordDoc,recordEdit,recordFailure,recordSizes,recordClickDistance,clickToleranceScale,recordCorrection,recordAccepted,diagnose,learningSummary,clearLearning,ocrConfidenceThreshold } from './learn.mjs';
+import { ocrPage } from './ocr.mjs';
 import bidiFactory from 'bidi-js';
 const bidi=bidiFactory();
 // Lines extracted from a PDF may arrive in visual (reversed) order and with
@@ -406,6 +408,7 @@ async function openFile(f){
  if(result.bytes)bytes=result.bytes;
  const ids=result.pages.map((_,i)=>({key:`s:${i}`,name:`עמוד ${i+1} במקור`}));
  base=doc={name:f.name,bytes,pages:result.pages,ids,journal:[]};documentId=crypto.randomUUID?.()??null;generation++;
+ recordDoc(result.pages.length);ocrCache.clear();
  downloadNameManual=false;$('download-name').value=safeName(f.name);
  showDocumentUI();
  picture('paper',result.png,'תצוגה חזותית של עמוד 1 במסמך המקורי');$('view-status').textContent='עמוד 1 · מקור';hoverKey='';refreshHoverWords();
@@ -912,15 +915,23 @@ $('paper-inner').addEventListener('click',async e=>{
   const r=await query('word',{bytes:doc.bytes,index:selection,x,y},12000);
   if(stamp!==generation||!doc)return;
   if(!r.ok){
-    // No readable word there. On a page with no text layer (a scan) arm
-    // area selection so the user drags a frame around the scanned text
-    // and rewrites it in place. On a text page do NOT arm it: the next
-    // click must stay a normal word click. The menu button arms it
-    // manually for a scanned area inside a text page.
-    if(!doc.pages[selection].text||!hoverWords.length)startScanManual(true);
-    else notice('לא נמצאה מילה קריאה במקום הזה. לחצו על המילה או קרוב אליה — היא תודגש במעבר העכבר. לטקסט סרוק: „כתיבה מחדש על סריקה” בתפריט ☰.',true);
+    // No readable word from the text layer. Diagnose why and learn:
+    // a scanned page gets local Hebrew OCR (loaded only now), its
+    // words become clickable/hoverable, and the nearest one opens.
+    // Only if OCR also finds nothing near the click do we fall back
+    // to dragging a frame, with a plain explanation. Never a refusal.
+    const words=await ocrWordsForPage();
+    if(stamp!==generation||!doc)return;
+    const hit=nearestFrom(words,x,y);
+    if(hit){recordClickDistance(distToBox(hit.box,x,y));openOcrEdit(hit);return;}
+    if(words.length){
+      notice('זוהו מילים בעמוד הסרוק, אבל לא ליד הלחיצה. לחצו על מילה או קרוב אליה — היא תודגש במעבר העכבר. אפשר גם לגרור מסגרת: „כתיבה מחדש על סריקה” בתפריט ☰.',true);
+      return;
+    }
+    startScanManual(true);
     return;
   }
+  recordClickDistance(distToBox(r.box,x,y));
   openWordEdit(r);
 });
 $('word-cancel').onclick=()=>{$('word-dialog').close();markSelection(null);};
@@ -940,7 +951,13 @@ $('word-form').addEventListener('submit',async e=>{
   const next=$('word-text').value.trim();
   const scan=wordTarget.mode==='scan';
   const current=scan?'':wordTarget.mode==='line'?wordTarget.line:wordTarget.word;
+  // Learn from OCR corrections: same misread word is fixed next time.
+  if(wordTarget.ocrWord){
+    if(next&&next!==wordTarget.ocrWord&&!next.includes(' '))recordCorrection(wordTarget.ocrWord,next);
+    else if(next===wordTarget.ocrWord)recordAccepted();
+  }
   if(!next||next===current){$('word-dialog').close();markSelection(null);return;}
+  recordEdit();
   const step={kind:'replace',page:wordTarget.page,old:scan?'טקסט סרוק':current,replacement:next,
     geometry:{box:wordTarget.mode==='line'?wordTarget.lineBox:wordTarget.box,baseline:wordTarget.baseline,size:wordTarget.size,mode:scan?'word':wordTarget.mode,scan,fontName:wordTarget.fontName??'',rtl:wordTarget.rtlLine}};
   const fontId=$('word-font').value;
@@ -981,23 +998,81 @@ $('line-list-box').addEventListener('toggle',e=>{if(e.target.open)refreshLineLis
 // mouse (or touching) highlights exactly the word a click would pick —
 // in a dense table you see the target before you click.
 let hoverWords=[],hoverKey='';
+const ocrCache=new Map();
+const distToBox=(box,x,y)=>Math.hypot(Math.max(box[0]-x,0,x-box[2]),Math.max(box[1]-y,0,y-box[3]));
+function nearestFrom(words,x,y){
+ let best=null;const scale=clickToleranceScale();
+ for(const w of words){
+  const dx=Math.max(w.box[0]-x,0,x-w.box[2]),dy=Math.max(w.box[1]-y,0,y-w.box[3]);
+  const score=Math.hypot(dx/(Math.max(44,(w.size||10)*5)*scale),dy/(Math.max(16,(w.size||10)*1.8)*scale))*(w.isDate?.8:1);
+  if(score<=1&&(!best||score<best.score))best={w,score};
+ }
+ return best?.w??null;
+}
+// Local Hebrew OCR for a page with no usable text layer. Runs once per
+// page, explains itself in plain Hebrew, learns from the result, and
+// makes the recognised words hoverable/clickable like real text.
+async function ocrWordsForPage(){
+ if(!doc)return[];
+ const key=generation+':'+selection;
+ if(ocrCache.has(key))return ocrCache.get(key);
+ const p=doc.pages[selection];
+ const diag=diagnose({hasText:!!p.text,wordCount:hoverWords.length});
+ if(diag){notice(diag.he);recordFailure(diag.kind);}
+ else notice('מזהה אותיות מקומית במכשיר…');
+ try{
+  const r=await query('page-hi',{bytes:doc.bytes,index:selection},30000);
+  if(!r.ok)throw Error('render');
+  const bmp=await createImageBitmap(new Blob([r.png],{type:'image/png'}));
+  const canvas=document.createElement('canvas');
+  canvas.width=bmp.width;canvas.height=bmp.height;
+  canvas.getContext('2d').drawImage(bmp,0,0);
+  const out=await ocrPage(canvas,p.width,p.height,{
+    onProgress:pr=>notice(`מזהה אותיות במכשיר… ${Math.round(pr*100)}%`),
+    onDiagnose:d=>notice(d.he),
+  });
+  const words=out.words.filter(w=>w.confidence>=ocrConfidenceThreshold()-15);
+  ocrCache.set(key,words);
+  recordSizes(words);
+  if(words.length){
+    hoverWords=[...hoverWords,...words];
+    notice(`זוהו ${words.length} מילים בעמוד הסרוק${out.fixed?`, ${out.fixed} תוקנו ממה שלמדתי קודם`:''}. לחצו על מילה כדי לשנות אותה.`);
+  }else{
+    recordFailure('ocr-empty');
+    notice('לא זוהו מילים בעמוד הזה גם בזיהוי אותיות — ייתכן שזה כתב יד או סריקה מטושטשת מאוד. אפשר לגרור מסגרת סביב הטקסט ולכתוב אותו מחדש.',true);
+  }
+  return words;
+ }catch{
+  recordFailure('ocr-error');
+  notice('זיהוי האותיות לא הצליח הפעם. אפשר לגרור מסגרת סביב הטקסט הסרוק ולכתוב אותו מחדש.',true);
+  ocrCache.set(key,[]);
+  return[];
+ }
+}
+function openOcrEdit(w){
+ wordTarget={word:w.text,line:w.text,page:selection,size:w.size,baseline:w.baseline,
+   box:w.box,lineBox:w.box,mode:'scan',fontName:'',bold:false,isDate:false,rtlLine:true,
+   ocrWord:w.rawText??w.text};
+ $('word-line').textContent=w.learned
+   ?`זוהה מהסריקה ותוקן ממה שלמדתי: ${w.text}. אפשר לשנות.`
+   :`זוהה מהסריקה: ${w.text} (ביטחון ${w.confidence}%). אם הזיהוי שגוי, תקנו — אלמד מזה לפעם הבאה.`;
+ $('word-font').value='original';$('word-size').value='';
+ $('word-size').placeholder=`לפי הסריקה (${Math.round(w.size*10)/10})`;
+ $('word-dialog').showModal();wordMode('scan');
+ $('word-text').value=w.text;$('word-text').select();
+}
 async function refreshHoverWords(){
  if(!doc||showSource){hoverWords=[];hoverKey='';return;}
  const key=generation+':'+selection;
  if(key===hoverKey)return;
  hoverKey=key;
  const r=await query('words',{bytes:doc.bytes,index:selection},12000);
- if(hoverKey===key&&r.ok)hoverWords=r.words;
-}
-function nearestHover(x,y){
- let best=null;
- for(const w of hoverWords){
-  const dx=Math.max(w.box[0]-x,0,x-w.box[2]),dy=Math.max(w.box[1]-y,0,y-w.box[3]);
-  const score=Math.hypot(dx/Math.max(44,(w.size||10)*5),dy/Math.max(16,(w.size||10)*1.8))*(w.isDate?.8:1);
-  if(score<=1&&(!best||score<best.score))best={w,score};
+ if(hoverKey===key&&r.ok){
+   hoverWords=[...r.words,...(ocrCache.get(key)??[])];
+   recordSizes(r.words);
  }
- return best?.w??null;
 }
+function nearestHover(x,y){return nearestFrom(hoverWords,x,y);}
 function hoverAt(e){
  if(!doc||phase||proposal||showSource||sigPlacing||sigManual||scanManual||$('paper').hidden||$('word-dialog').open)return;
  const rect=$('paper').getBoundingClientRect();if(!rect.width)return;
@@ -1298,3 +1373,20 @@ function startSigManual(){
   notice('גררו מסגרת סביב החתימה במסמך.');
   document.querySelector('.paper-canvas')?.scrollIntoView({block:'center'});
 }
+
+// ---- "מה למדתי": local learning summary + delete ----
+const failureHe={'image-text':'טקסט כתמונה סרוקה','low-contrast':'סריקה חלשה','low-confidence':'סריקה מטושטשת','rotated':'עמוד מסובב','blank':'עמוד כמעט ריק','skipped-lines':'שורות שנדלגו','ocr-empty':'זיהוי שלא מצא מילים','ocr-error':'תקלת זיהוי'};
+function refreshLearnPanel(){
+  const s=learningSummary();
+  const fails=Object.entries(s.failures).map(([k,v])=>`${failureHe[k]??k}: ${v}`).join(' · ');
+  $('learn-summary').textContent=
+    `ראיתי ${s.pages} עמודים ב־${s.docs} מסמכים, ${s.edits} שינויים. `+
+    `זיהיתי ${s.ocrWords} מילים ב־${s.ocrPages} עמודים סרוקים. `+
+    `למדתי ${s.corrections} תיקוני מילים. `+
+    `סבילות הלחיצה הותאמה ל־${Math.round(s.tolerance*100)}%.`+
+    (fails?` כשלים שזיהיתי ואבחנתי: ${fails}.`:'');
+}
+$('learn-panel').addEventListener('toggle',e=>{if(e.target.open)refreshLearnPanel();});
+$('learn-clear').onclick=()=>confirmAction(
+  'למחוק את כל מה שהעורך למד במכשיר הזה? המסמכים עצמם לא יושפעו.',
+  ()=>{clearLearning();refreshLearnPanel();notice('הלמידה נמחקה מהמכשיר.');});
