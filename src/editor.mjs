@@ -389,7 +389,7 @@ function clarify(text,error=true){
  $('question').textContent=text;$('clarification').hidden=false;notice(text,error);$('clarify-title').focus();
 }
 function clearDoc(){
- generation++;viewEpoch++;resetSearch(true);cleanProposal();doc=base=null;lastDownload=null;back=[];forward=[];historyLimit=false;documentId=deviceVersion=savedDoc=null;selection=0;zoom=100;$('paper-inner').className='';$('zoom-value').textContent='100%';showSource=false;dirtyDownloaded=false;
+ generation++;viewEpoch++;resetSearch(true);cleanProposal();doc=base=null;lastDownload=null;back=[];forward=[];historyLimit=false;documentId=deviceVersion=savedDoc=null;selection=0;zoom=100;$('paper-inner').className='';$('paper-inner').style.width='';baseFraction=null;$('zoom-value').textContent='100%';showSource=false;dirtyDownloaded=false;
  clearTools();$('document-tools').open=false;$('outline-panel').open=false;$('more-work').open=false;$('more-opening').open=false;$('work').hidden=true;$('opening').hidden=false;$('entry-report').hidden=false;$('device-draft').hidden=false;$('file').value='';document.body.classList.remove('doc-open');$('instruction').value='';$('old').value='';$('replacement').value='';$('new-text').value='';$('download-name').value='מסמך ערוך';downloadNameManual=false;$('file-label').textContent='';$('doc-summary').textContent='';$('page-list').replaceChildren();$('manual-page').replaceChildren();$('change-list').replaceChildren();$('clarification').hidden=true;$('question').textContent='';picture('paper',null);statusUI();
 }
 async function openFile(f){
@@ -760,9 +760,120 @@ $('page-prev').onclick=()=>goToPage(selection-1);
 $('page-next').onclick=()=>goToPage(selection+1);
 $('page-side-prev').onclick=()=>goToPage(selection-1);
 $('page-side-next').onclick=()=>goToPage(selection+1);
-const levels=[50,75,100,125,150,200,300];function changeZoom(delta){zoom=levels[Math.min(levels.length-1,Math.max(0,levels.indexOf(zoom)+delta))];$('paper-inner').className=`zoom${zoom}`;$('zoom-value').textContent=`${zoom}%`;}
-document.querySelector('.paper-canvas').addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();changeZoom(e.deltaY<0?1:-1);},{passive:false});
+const levels=[50,75,100,125,150,200,300];
+const paperCanvas=document.querySelector('.paper-canvas');
+let baseFraction=null;
+function baseWidthPx(){
+  const inner=$('paper-inner'),cw=paperCanvas.clientWidth;
+  if(zoom===100&&!inner.style.width&&cw)baseFraction=inner.offsetWidth/cw;
+  if(baseFraction&&cw)return baseFraction*cw;
+  return inner.offsetWidth*100/Math.max(zoom,1);
+}
+function applyZoom(next,anchorX,anchorY){
+  const inner=$('paper-inner');
+  const before=inner.getBoundingClientRect();
+  const fx=anchorX!=null&&before.width?(anchorX-before.left)/before.width:null;
+  const fy=anchorY!=null&&before.height?(anchorY-before.top)/before.height:null;
+  const base=baseWidthPx();
+  zoom=Math.min(400,Math.max(40,next));
+  if(Math.abs(zoom-100)<0.5){zoom=100;inner.style.width='';inner.className='zoom100';}
+  else{inner.className='';inner.style.width=`${base*zoom/100}px`;}
+  $('zoom-value').textContent=`${Math.round(zoom)}%`;
+  if(fx!=null){
+    // Keep the page point under the pinch centre / cursor stationary.
+    // scrollLeft sign differs in RTL, so correct by measured error.
+    for(let i=0;i<2;i++){
+      const r=inner.getBoundingClientRect();
+      const dx=(r.left+fx*r.width)-anchorX,dy=(r.top+fy*r.height)-anchorY;
+      if(Math.abs(dx)<0.5&&Math.abs(dy)<0.5)break;
+      paperCanvas.scrollLeft+=i? -dx:dx;
+      paperCanvas.scrollTop+=dy;
+    }
+  }
+}
+function changeZoom(delta){
+  const next=delta>0?levels.find(l=>l>zoom+0.5)??400
+    :[...levels].reverse().find(l=>l<zoom-0.5)??40;
+  const c=paperCanvas.getBoundingClientRect();
+  applyZoom(next,c.left+c.width/2,c.top+c.height/2);
+}
+paperCanvas.addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();applyZoom(zoom*(e.deltaY<0?1.12:1/1.12),e.clientX,e.clientY);},{passive:false});
 $('zoom-in').onclick=()=>changeZoom(1);$('zoom-out').onclick=()=>changeZoom(-1);
+// Pinch zoom + one-finger pan on the page (Samsung fix 2026-12-31).
+// touch-action:none (editor.css) delivers every touch as pointer events;
+// without a handler here pinch did nothing at all. Signature/manual-frame
+// drags keep owning the pointer in their modes; a plain tap still clicks
+// a word, and any pan/pinch suppresses the click that follows it.
+(function pinchPan(){
+  const pointers=new Map();
+  let pinch=null,pan=null,gestured=false,vel=null,momentum=0;
+  const stopMomentum=()=>{if(momentum)cancelAnimationFrame(momentum);momentum=0;};
+  paperCanvas.addEventListener('pointerdown',e=>{
+    if(e.pointerType==='mouse')return;
+    if(sigPlacing||sigManual||scanManual)return;
+    stopMomentum();
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(pointers.size===2){
+      const [a,b]=[...pointers.values()];
+      pinch={dist:Math.hypot(a.x-b.x,a.y-b.y)||1,zoom};
+      pan=null;gestured=true;
+    }else if(pointers.size===1){
+      pan={x:e.clientX,y:e.clientY,moved:false,t:performance.now()};
+      vel=null;
+    }
+  });
+  paperCanvas.addEventListener('pointermove',e=>{
+    if(e.pointerType==='mouse'||!pointers.has(e.pointerId))return;
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(pinch&&pointers.size>=2){
+      const [a,b]=[...pointers.values()];
+      const dist=Math.hypot(a.x-b.x,a.y-b.y)||1;
+      applyZoom(pinch.zoom*dist/pinch.dist,(a.x+b.x)/2,(a.y+b.y)/2);
+      e.preventDefault();return;
+    }
+    if(pan&&pointers.size===1){
+      const dx=e.clientX-pan.x,dy=e.clientY-pan.y;
+      if(!pan.moved&&Math.hypot(dx,dy)<7)return;
+      pan.moved=true;gestured=true;
+      const now=performance.now(),dt=Math.max(now-pan.t,1);
+      vel={x:dx/dt,y:dy/dt};
+      // Content follows the finger. scrollLeft is negative-going in RTL
+      // Chrome, hence the sign flip check by measured movement.
+      paperCanvas.scrollLeft-=dx;
+      paperCanvas.scrollTop-=dy;
+      pan.x=e.clientX;pan.y=e.clientY;pan.t=now;
+      e.preventDefault();
+    }
+  },{passive:false});
+  const finish=e=>{
+    if(e.pointerType==='mouse')return;
+    const wasPinch=!!pinch;
+    pointers.delete(e.pointerId);
+    if(pointers.size<2)pinch=null;
+    if(pointers.size===1){ // pinch -> one finger left: restart pan there
+      const [p]=[...pointers.values()];
+      pan={x:p.x,y:p.y,moved:true,t:performance.now()};vel=null;
+    }
+    if(!pointers.size){
+      if(gestured)suppressClickUntil=Date.now()+450;
+      gestured=false;
+      if(pan?.moved&&vel&&(Math.abs(vel.x)>0.25||Math.abs(vel.y)>0.25)){
+        let vx=vel.x*16,vy=vel.y*16;
+        const step=()=>{
+          vx*=0.94;vy*=0.94;
+          paperCanvas.scrollLeft-=vx;
+          paperCanvas.scrollTop-=vy;
+          momentum=(Math.abs(vx)>0.4||Math.abs(vy)>0.4)?requestAnimationFrame(step):0;
+        };
+        momentum=requestAnimationFrame(step);
+      }
+      pan=null;vel=null;
+    }
+    if(wasPinch)e.preventDefault();
+  };
+  paperCanvas.addEventListener('pointerup',finish);
+  paperCanvas.addEventListener('pointercancel',finish);
+})();
 for(const b of q('[data-example]'))b.onclick=()=>{$('instruction').value=b.dataset.example;cleanProposal();$('instruction').focus();};
 function changedInput(){
  const had=!!proposal;

@@ -253,7 +253,10 @@ body.approving .paper-canvas{max-height:calc(100dvh - 300px)}
    the screen (fit width, tall page scrolls inside the canvas), no huge
    empty margins. Mobile layout unchanged. */
 #paper-highlight rect.hover{fill:#2e9e6b38;stroke:#0a5548;stroke-width:2.2}
-#paper-inner{touch-action:pan-x pan-y}
+/* Pinch zoom is handled in JS (editor.mjs): touch-action:none stops the
+   browser from swallowing the two-finger gesture (pan-x pan-y alone made
+   pinch do nothing on Samsung). One-finger pan is implemented there too. */
+.paper-canvas,#paper-inner{touch-action:none}
 @media(min-width:771px){
  body.doc-open main{width:min(100% - 1.2rem,1560px)}
  body.doc-open .notice{margin:.4rem 0;padding:.4rem .8rem}
