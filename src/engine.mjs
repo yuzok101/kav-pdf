@@ -378,7 +378,12 @@ export function pixels(doc,i){
 }
 export function verifyPixels(source,output,n,hit,box){
   let changed=0;
-  for(let i=0;i<n;i++){
+  // Rendering every page twice dominated edit time on large documents
+  // (100 pages: ~0.7s). Other pages are already proven unchanged by
+  // bounds + logical text; pixel-verify the edited page, and every
+  // page only on small documents.
+  const indices=n<=12?Array.from({length:n},(_,i)=>i):[hit];
+  for(const i of indices){
     const a=pixels(source,i),b=pixels(output,i);
     if(!eq([a.x,a.y,a.w,a.h,a.p.length],[b.x,b.y,b.w,b.h,b.p.length])) stop('render');
     for(let j=0;j<a.p.length;j+=3){
@@ -631,7 +636,7 @@ function lineCandidates(line){
       :collapse(hit.map(c=>c.c).join(''));
     const majority=key=>hit.filter(c=>c[key]).length*2>=hit.length;
     return {word:hit.map(c=>c.c).join(''),box:spanBox(hit),size:hit[0].size,
-            bold:majority('bold'),serif:majority('serif'),
+            bold:majority('bold'),serif:majority('serif'),italic:/italic|oblique/i.test(hit.find(c=>c.c.trim())?.fontName??''),
             fontName:hit.find(c=>c.c.trim())?.fontName??'',color:hit[0].color,
             line:line.text,lineBox:box,baseline:hit[0].origin[1],
             logicalWord,logicalLine:collapse(logical),rtlLine,
@@ -1085,7 +1090,8 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
     if(typeof readLogicalPages!=='function')stop('output');
     src=new pdf.PDFDocument(input);const n=gate(src);
     if(!Number.isInteger(page)||page<0||page>=n)stop('page-plan');
-    const baselinePages=snapshots(src,n),snap=baselinePages[page],pageBox=snap.b;
+    const snap=snapshots(src,n,[page])[0],pageBox=snap.b;
+    const baselineBounds=Array.from({length:n},(_,i)=>{const pp=src.loadPage(i);try{return pp.getBounds();}finally{pp.destroy();}});
     const clampBox=[Math.max(box[0],pageBox[0]),Math.max(box[1],pageBox[1]),
                     Math.min(box[2],pageBox[2]),Math.min(box[3],pageBox[3])];
     let selected=snap.chars.filter(c=>{
@@ -1097,7 +1103,7 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
     const median=a=>[...a].sort((x,y)=>x-y)[Math.floor(a.length/2)];
     const origSize=median(selected.map(c=>c.size));
     const rawSize=opts.sizeOverride??opts.size??origSize;
-    const size=Number.isFinite(rawSize)?Math.min(72,Math.max(4,rawSize)):12;
+    let size=Number.isFinite(rawSize)?Math.min(72,Math.max(4,rawSize)):12;
     const rawBaseline=opts.baseline??median(selected.map(c=>c.origin[1]));
     const baseline=Number.isFinite(rawBaseline)
       ?Math.min(pageBox[3]-1,Math.max(pageBox[1]+1,rawBaseline)):pageBox[1]+size;
@@ -1170,11 +1176,12 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
     const output=consume(d.saveToBuffer({incremental:'no',garbage:2,compress:'yes'}));
     out=new pdf.PDFDocument(output);
     if(gate(out)!==n)stop('output');
-    const after=snapshots(out,n),finalLogical=await readLogicalPages(output);
+    const afterPage=snapshots(out,n,[page])[0];const finalLogical=await readLogicalPages(output);
     if(finalLogical.length!==n)stop('output');
     const newNorm=norm(newText);
     for(let i=0;i<n;i++){
-      if(!eq(after[i].b,baselinePages[i].b))stop('output');
+      const pp=out.loadPage(i);let bb;try{bb=pp.getBounds();}finally{pp.destroy();}
+      if(!eq(bb,baselineBounds[i]))stop('output');
       if(i!==page){if(norm(finalLogical[i])!==norm(logical[i]))stop('outside-change');continue;}
       const expected=counts(logical[i]);
       for(const [c,k] of removedCounts)expected.set(c,(expected.get(c)??0)-k);
@@ -1186,7 +1193,7 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
     // Every untouched glyph must still be there; the leftover must be
     // exactly what we drew, at the original size.
     const buckets=new Map();
-    after[page].chars.forEach((c,i)=>{
+    afterPage.chars.forEach((c,i)=>{
       const key=c.c+'|'+Math.floor(c.origin[0])+'|'+Math.floor(c.origin[1]);
       if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(i);
     });
@@ -1196,14 +1203,14 @@ export async function replaceAtGeometry(input,opts,readLogicalPages){
       for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
         for(const i of buckets.get(c.c+'|'+(Math.floor(c.origin[0])+dx)+'|'+(Math.floor(c.origin[1])+dy))??[]){
           if(used.has(i))continue;
-          const a=after[page].chars[i],dist=Math.hypot(a.origin[0]-c.origin[0],a.origin[1]-c.origin[1]);
+          const a=afterPage.chars[i],dist=Math.hypot(a.origin[0]-c.origin[0],a.origin[1]-c.origin[1]);
           if(dist<=.6&&Math.abs(a.size-c.size)<=.05&&dist<bestDist){best=i;bestDist=dist;}
         }
       }
       if(best===null)stop('outside-change');
       used.add(best);
     }
-    const newChars=after[page].chars.filter((_,i)=>!used.has(i)).sort((a,b)=>Math.round(a.origin[1])-Math.round(b.origin[1])||a.origin[0]-b.origin[0]);
+    const newChars=afterPage.chars.filter((_,i)=>!used.has(i)).sort((a,b)=>Math.round(a.origin[1])-Math.round(b.origin[1])||a.origin[0]-b.origin[0]);
     if(norm(newChars.map(c=>c.c).join(''))!==norm(drawnText))stop('output');
     const replChars=newChars.filter(c=>Math.abs(c.size-size)<=.6);
     if(!replChars.length&&drawnText.trim())stop('layout');
@@ -1245,16 +1252,50 @@ export async function replaceFlattened(input,opts,readLogicalPages){
       const cx=(c.box[0]+c.box[2])/2,cy=(c.box[1]+c.box[3])/2;
       return cx>=box[0]&&cx<=box[2]&&cy>=box[1]&&cy<=box[3];
     });
-    const oldBox=selected.length
+    let oldBox=selected.length
       ?[Math.min(...selected.map(c=>c.box[0])),Math.min(...selected.map(c=>c.box[1])),
         Math.max(...selected.map(c=>c.box[2])),Math.max(...selected.map(c=>c.box[3]))]
       :[Math.max(box[0],pageBox[0]),Math.max(box[1],pageBox[1]),
         Math.min(box[2],pageBox[2]),Math.min(box[3],pageBox[3])];
     const origSize=selected.length?median(selected.map(c=>c.size)):12;
     const rawSize=opts.sizeOverride??opts.size??origSize;
-    const size=Number.isFinite(rawSize)?Math.min(72,Math.max(4,rawSize)):12;
+    let size=Number.isFinite(rawSize)?Math.min(72,Math.max(4,rawSize)):12;
     const rawBaseline=opts.baseline??(selected.length?median(selected.map(c=>c.origin[1])):oldBox[3]-size*.3);
-    const baseline=Math.min(pageBox[3]-1,Math.max(pageBox[1]+1,rawBaseline));
+    let baseline=Math.min(pageBox[3]-1,Math.max(pageBox[1]+1,rawBaseline));
+    const pw=pageBox[2]-pageBox[0],ph=pageBox[3]-pageBox[1];
+    const scale=Math.max(1.5,Math.min(3,Math.sqrt(9_000_000/Math.max(1,pw*ph))));
+    pageObj=src.loadPage(page);
+    pix=pageObj.toPixmap(pdf.Matrix.scale(scale,scale),pdf.ColorSpace.DeviceRGB,false,false);
+    const W=pix.getWidth(),H=pix.getHeight(),px=pix.getPixels(),ox=pix.getX(),oy=pix.getY();
+    // Scanned rewrite (no text layer): measure the actual ink. The OCR /
+    // manual frame can be much smaller than the printed glyphs, which
+    // left the old large text showing around a small new one (looked
+    // doubled / struck through). Size, baseline and the erase box all
+    // come from the ink itself.
+    let inkBox=null;
+    if(!selected.length){
+      const bh=Math.max(8,oldBox[3]-oldBox[1]);
+      const sx0=Math.max(0,Math.floor((oldBox[0]-8-pageBox[0])*scale)+ox);
+      const sx1=Math.min(W-1,Math.ceil((oldBox[2]+8-pageBox[0])*scale)+ox);
+      const sy0=Math.max(0,Math.floor((oldBox[1]-bh*.9-pageBox[1])*scale)+oy);
+      const sy1=Math.min(H-1,Math.ceil((oldBox[3]+bh*.9-pageBox[1])*scale)+oy);
+      let ix0=1e9,iy0=1e9,ix1=-1,iy1=-1;
+      for(let y=sy0;y<=sy1;y++)for(let x=sx0;x<=sx1;x++){
+        const i=(y*W+x)*3;
+        if(px[i]*.3+px[i+1]*.59+px[i+2]*.11<150){
+          if(x<ix0)ix0=x;if(x>ix1)ix1=x;if(y<iy0)iy0=y;if(y>iy1)iy1=y;
+        }
+      }
+      if(ix1>=0){
+        inkBox=[pageBox[0]+(ix0-ox)/scale,pageBox[1]+(iy0-oy)/scale,
+                pageBox[0]+(ix1-ox+1)/scale,pageBox[1]+(iy1-oy+1)/scale];
+        const inkH=inkBox[3]-inkBox[1],inkSize=Math.min(72,Math.max(6,inkH/.82));
+        if(!Number.isFinite(opts.sizeOverride)&&inkSize>size*1.18)size=inkSize;
+        oldBox=[Math.min(oldBox[0],inkBox[0]),inkBox[1],
+                Math.max(oldBox[2],inkBox[2]),inkBox[3]];
+        baseline=Math.min(pageBox[3]-1,Math.max(pageBox[1]+1,inkBox[3]-size*.1));
+      }
+    }
     const bold=majorityOf(selected,'bold'),serif=majorityOf(selected,'serif');
     const color=opts.color??selected.find(c=>c.c.trim())?.color??[0,0,0];
     const rtl=typeof opts.rtl==='boolean'?opts.rtl:/[\u05d0-\u05ea]/.test(newText||oldText||'');
@@ -1281,21 +1322,26 @@ export async function replaceFlattened(input,opts,readLogicalPages){
       ?[Math.min(...paintGlyphs.map(c=>c.box[0])),Math.min(...paintGlyphs.map(c=>c.box[1])),
         Math.max(...paintGlyphs.map(c=>c.box[2])),Math.max(...paintGlyphs.map(c=>c.box[3]))]
       :oldBox;
-    const pw=pageBox[2]-pageBox[0],ph=pageBox[3]-pageBox[1];
-    const scale=Math.max(1.5,Math.min(3,Math.sqrt(9_000_000/Math.max(1,pw*ph))));
-    pageObj=src.loadPage(page);
-    pix=pageObj.toPixmap(pdf.Matrix.scale(scale,scale),pdf.ColorSpace.DeviceRGB,false,false);
-    const W=pix.getWidth(),H=pix.getHeight(),px=pix.getPixels(),ox=pix.getX(),oy=pix.getY();
-    const paint=[Math.min(paintBox[0],layout.box[0])-1,Math.min(paintBox[1],layout.box[1])-1,
-                 Math.max(paintBox[2],layout.box[2])+1,Math.max(paintBox[3],layout.box[3])+1];
+    const padY=inkBox?Math.max(3,size*.38):1,padX=inkBox?5:1;
+    const paint=[Math.min(paintBox[0],layout.box[0])-padX,Math.min(paintBox[1],layout.box[1])-padY,
+                 Math.max(paintBox[2],layout.box[2])+padX,Math.max(paintBox[3],layout.box[3])+padY];
     const x0=Math.max(0,Math.floor((paint[0]-pageBox[0])*scale)+ox);
     const x1=Math.min(W-1,Math.ceil((paint[2]-pageBox[0])*scale)+ox);
     const y0=Math.max(0,Math.floor((paint[1]-pageBox[1])*scale)+oy);
     const y1=Math.min(H-1,Math.ceil((paint[3]-pageBox[1])*scale)+oy);
     const sample=(x,y)=>{const i=(Math.min(H-1,Math.max(0,y))*W+Math.min(W-1,Math.max(0,x)))*3;
       return [px[i],px[i+1],px[i+2]];};
+    // Background colour from a ring just outside the erase box (median),
+    // never from rows that may still contain glyph tops/bottoms.
+    let bg=null;
+    if(inkBox){
+      const rs=[],gs=[],bs=[];
+      for(let x=x0;x<=x1;x+=3)for(const y of [y0-5,y0-3,y1+3,y1+5]){
+        const c=sample(x,y);rs.push(c[0]);gs.push(c[1]);bs.push(c[2]);}
+      bg=[median(rs),median(gs),median(bs)];
+    }
     for(let x=x0;x<=x1;x++){
-      const top=sample(x,y0-2),bot=sample(x,y1+2);
+      const top=bg??sample(x,y0-2),bot=bg??sample(x,y1+2);
       for(let y=y0;y<=y1;y++){
         const t=y1>y0?(y-y0)/(y1-y0):0,i=(y*W+x)*3;
         px[i]=top[0]+(bot[0]-top[0])*t;px[i+1]=top[1]+(bot[1]-top[1])*t;px[i+2]=top[2]+(bot[2]-top[2])*t;

@@ -60,7 +60,7 @@ function classify(s,r,now){
 }
 export const draftStatus=()=>readBoth(false,(s,r)=>classify(s,r,Date.now()));
 function pack(draft){
- const head=new TextEncoder().encode(JSON.stringify({baseHash:draft.baseHash,workHash:draft.workHash,ids:draft.ids,originalLength:draft.original.byteLength,workingLength:draft.working.byteLength}));
+ const head=new TextEncoder().encode(JSON.stringify({baseHash:draft.baseHash,workHash:draft.workHash,ids:draft.ids,name:typeof draft.name==='string'?draft.name.slice(0,180):'',originalLength:draft.original.byteLength,workingLength:draft.working.byteLength}));
  const out=new Uint8Array(4+head.byteLength+draft.original.byteLength+draft.working.byteLength);
  new DataView(out.buffer).setUint32(0,head.byteLength);
  out.set(head,4);out.set(draft.original,4+head.byteLength);out.set(draft.working,4+head.byteLength+draft.original.byteLength);
@@ -74,7 +74,7 @@ function unpack(bytes){
  const start=4+headLength;
  if(!Number.isSafeInteger(head.originalLength)||!Number.isSafeInteger(head.workingLength)
   ||head.originalLength<0||head.workingLength<0||start+head.originalLength+head.workingLength!==bytes.byteLength)throw Error('storage');
- return {baseHash:head.baseHash,workHash:head.workHash,ids:head.ids,
+ return {baseHash:head.baseHash,workHash:head.workHash,ids:head.ids,name:typeof head.name==='string'?head.name.slice(0,180):'',
   original:bytes.slice(start,start+head.originalLength),
   working:bytes.slice(start+head.originalLength)};
 }

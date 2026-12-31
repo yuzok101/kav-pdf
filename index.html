@@ -67,6 +67,7 @@
       <button class="secondary" type="button" id="undo" disabled title="ביטול שינוי אחרון">בטל</button>
       <button class="secondary" type="button" id="redo" disabled title="החזרת שינוי אחרון">החזר</button>
       <button class="secondary" type="button" id="signature-btn" title="בחירת חתימה מהמסמך">חתימה</button>
+      <button class="secondary" type="button" id="add-text-btn" title="הוספת טקסט חדש בעמוד">הוספת טקסט</button>
       <button type="button" id="download" disabled>הורדה</button>
       <button class="secondary small-btn" type="button" id="close">סגירה</button>
     </div>
@@ -159,6 +160,11 @@
     <button type="button" class="secondary" id="sig-page-next">עמוד הבא</button>
     <button type="button" id="sig-place-ok">אישור</button>
     <button type="button" id="sig-place-cancel" class="secondary">ביטול</button>
+  </div>
+  <div id="add-place-bar" hidden role="region" aria-label="מיקום הטקסט החדש">
+    <p>גררו את הטקסט למקום הרצוי, ואז אישור</p>
+    <button type="button" id="add-place-ok">אישור</button>
+    <button type="button" class="secondary" id="add-place-cancel">ביטול</button>
   </div>
   <details id="more-work" class="more">
     <summary>עוד אפשרויות</summary>
@@ -340,6 +346,38 @@
   </form>
 </dialog>
 
+
+<dialog id="add-text-dialog" aria-labelledby="add-text-title">
+  <h2 id="add-text-title">הוספת טקסט</h2>
+  <p class="small" id="add-text-note">כתבו טקסט, בחרו סגנון, ואז גררו אותו למקום בעמוד.</p>
+  <form id="add-text-form" method="dialog">
+    <label for="add-text-input">הטקסט החדש</label>
+    <input id="add-text-input" dir="auto" maxlength="80" placeholder="למשל: אושר">
+    <div class="word-style">
+      <div><label for="add-font">גופן</label><select id="add-font"></select></div>
+      <div><label for="add-size">גודל</label>
+      <input id="add-size" type="number" min="6" max="72" step="0.5" value="14"></div>
+      <div><label for="add-color">צבע</label>
+      <input id="add-color" type="color" value="#000000"></div>
+      <div><label for="add-align">יישור</label>
+      <select id="add-align"><option value="right">ימין</option><option value="center">מרכז</option><option value="left">שמאל</option></select></div>
+    </div>
+    <div class="actions word-mode" role="group" aria-label="סגנון">
+      <label><input type="checkbox" id="add-bold"> <b>הדגשה</b></label>
+      <label><input type="checkbox" id="add-italic"> <i>נטוי</i></label>
+      <label><input type="checkbox" id="add-underline"> <u>קו תחתון</u></label>
+    </div>
+    <p id="add-preview" dir="auto" aria-label="תצוגה מקדימה"></p>
+    <div class="actions">
+      <button type="button" class="secondary" id="add-sample">דגימה מטקסט קיים</button>
+    </div>
+    <p class="small" id="add-sample-note"></p>
+    <div class="actions word-actions">
+      <button type="submit" id="add-apply" value="ok">מיקום בעמוד</button>
+      <button type="button" class="secondary" id="add-cancel">ביטול</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="signature-dialog" aria-labelledby="signature-title">
   <h2 id="signature-title">חתימה</h2>
   <p class="small" id="signature-note">זוהתה חתימה במסמך.</p>

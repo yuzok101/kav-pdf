@@ -17,7 +17,7 @@ const assembly=new Set(['reorder','omit','split','merge']);
 const same=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
 const shapeSafe=bytes=>{if(!(bytes instanceof Uint8Array)||bytes.length>LIMITS.bytes)stop('limit');if(String.fromCharCode(...bytes.subarray(0,5))!=='%PDF-')stop('not-pdf');};
 const text=(items)=>items.map(x=>(x.str??'')+(x.hasEOL?'\n':'')).join('');
-async function reader(bytes,detail=false){
+async function readerRaw(bytes,detail=false){
  const task=getDocument({data:Uint8Array.from(bytes),disableFontFace:true,useSystemFonts:false,isEvalSupported:false,verbosity:0,stopAtErrors:true,disableAutoFetch:true});
  try{const doc=await task.promise,result=[];if(doc.numPages>LIMITS.pages)stop('limit');
   for(let n=1;n<=doc.numPages;n++){
@@ -42,6 +42,72 @@ async function reader(bytes,detail=false){
    result.push({lines:lines.slice(0,801),width:viewport.width,height:viewport.height,text:!!text(tx).trim(),multi,bounded:lines.length<=800});
   }return result;
  }finally{await task.destroy();}
+}
+
+// Reader cache: the same bytes are read several times per edit
+// (info / current / engine verification). On a 100-page document each
+// full pdf.js pass costs ~0.5s, so cache by a strong sampled hash.
+const readerCache=new Map();
+function fingerprint(bytes,detail){
+ let h=2166136261>>>0;const step=Math.max(1,Math.floor(bytes.length/8192));
+ for(let i=0;i<bytes.length;i+=step){h^=bytes[i];h=Math.imul(h,16777619);}
+ return bytes.length+':'+(h>>>0)+':'+(detail?1:0);
+}
+async function reader(bytes,detail=false){
+ const key=fingerprint(bytes,detail);
+ if(readerCache.has(key))return readerCache.get(key);
+ const result=await readerRaw(bytes,detail);
+ if(readerCache.size>=6)readerCache.delete(readerCache.keys().next().value);
+ readerCache.set(key,result);
+ return result;
+}
+// Fast final page info from MuPDF (dims + has-text) instead of a full
+// pdf.js detail pass over every page after each edit.
+function finalPagesFast(bytes){
+ const d=new pdf.PDFDocument(bytes);try{
+  const out=[];
+  for(let i=0;i<d.countPages();i++){
+   const p=d.loadPage(i);try{
+    const [x,y,r,b]=p.getBounds();
+    let text=false;
+    try{text=p.toStructuredText('preserve-whitespace').asText().trim().length>0;}catch{}
+    out.push({width:r-x,height:b-y,text,bounded:true});
+   }finally{p.destroy();}
+  }
+  return out;
+ }finally{d.destroy();}
+}
+
+// Single-page logical text for engine verification: other pages are
+// proven unchanged by MuPDF snapshots, so pdf.js need not re-read a
+// 100-page document twice per edit.
+const pageTextCache=new Map();
+async function readerOnePage(bytes,index){
+ const key=fingerprint(bytes,false)+':'+index;
+ if(pageTextCache.has(key))return pageTextCache.get(key);
+ const task=getDocument({data:Uint8Array.from(bytes),disableFontFace:true,useSystemFonts:false,isEvalSupported:false,verbosity:0,stopAtErrors:true,disableAutoFetch:true});
+ try{const doc=await task.promise;const p=await doc.getPage(index+1);
+  const result=text((await p.getTextContent()).items);
+  if(pageTextCache.size>=8)pageTextCache.delete(pageTextCache.keys().next().value);
+  pageTextCache.set(key,result);
+  return result;
+ }finally{await task.destroy();}
+}
+function geometryReader(index){
+ // MuPDF structured text for the edited page only: pdf.js re-parsing a
+ // 100-page document twice per edit cost ~0.8s. Both sides (before /
+ // after) use the same reader, so the char-count verification holds.
+ return async bytes=>{
+  const d=new pdf.PDFDocument(bytes);try{
+   const n=d.countPages(),arr=Array(n).fill('');
+   if(index>=0&&index<n){
+    const p=d.loadPage(index);try{
+     arr[index]=p.toStructuredText('preserve-whitespace').asText();
+    }finally{p.destroy();}
+   }
+   return arr;
+  }finally{d.destroy();}
+ };
 }
 function approved(bytes){shapeSafe(bytes);const d=new pdf.PDFDocument(bytes);try{const n=gate(d);for(let i=0;i<n;i++){
   const p=d.loadPage(i);try{const [x,y,r,b]=p.getBounds(),w=Math.ceil(r-x),h=Math.ceil(b-y);if(w<1||h<1)stop('unreadable');}finally{p.destroy();}
@@ -91,7 +157,9 @@ async function edit(bytes,steps,extra){
  const signatureRemoved=stripped.removed;
  bytes=stripped.bytes;
  if(extra?.length)extra=extra.map(b=>stripDigitalSignature(b).bytes);
- const n=approved(bytes);const info=await reader(bytes,true);if(info.length!==n)stop('output');
+ const n=approved(bytes);
+ const needInfo=Array.isArray(steps)&&steps.some(st=>(st.kind==='replace'||st.kind==='title')&&!st.geometry);
+ const info=needInfo?await reader(bytes,true):null;if(info&&info.length!==n)stop('output');
  if(!Array.isArray(steps)||steps.length<1||steps.length>4)stop('request');
  let working=bytes, ids=Array.from({length:n},(_,i)=>i), changes=[], affected=new Set();
  for(const [j,step] of steps.entries()){
@@ -100,7 +168,7 @@ async function edit(bytes,steps,extra){
   if(step.page!==null&&index<0)return requestRefusal('page-plan',j);
   let out,sources=[working],finalIds=ids,hit=index;
   if(step.kind==='replace'||step.kind==='title'){
-   const current=await reader(working,true);
+   const current=step.geometry?null:await reader(working,true);
    let target=step.geometry?{...step,page:index}:targetFor({...step,page:index<0?null:index},current);
    if(target.ok===false){
      // Whole-line matching failed (fragmented real documents): locate the
@@ -129,11 +197,11 @@ async function edit(bytes,steps,extra){
        fontSet:{sans,sansBold,serif,serifBold,latin,latinBold,latinSerif,latinSerifBold},
        explicitFont:explicit,
        sizeOverride:step.sizeOverride??null};
-     let result=await replaceAtGeometry(working,opts,reader);
+     let result=await replaceAtGeometry(working,opts,geometryReader(hit));
      // Last resort, always works on a regular document: flatten the page.
      // Only a real signature / password protection may still refuse.
      if(!result.ok&&!['protected'].includes(result.reason))
-       result=await replaceFlattened(working,opts,reader);
+       result=await replaceFlattened(working,opts,geometryReader(hit));
      return result;
    };
    if(step.fontId&&step.fontId!=='original'||step.sizeOverride){
@@ -185,7 +253,8 @@ async function edit(bytes,steps,extra){
    const marking=step.kind==='stamp';const stamped=marking?stampText(step.stamp,step.date):null;
    if(marking&&!stamped)return requestRefusal('request',j);
    const chosen=step.fontId&&step.fontId!=='original'?await fontBytes(step.fontId):null;
-   out=await runOperation(sources,{...step,kind:marking?'add-text':step.kind,...(marking?{text:stamped}:{}),page:index},reader,chosen??font);
+   const fallback=step.kind==='add-text'?await fontBytes(latinCompanion(step.fontId??'sans')):null;
+   out=await runOperation(sources,{...step,kind:marking?'add-text':step.kind,...(marking?{text:stamped}:{}),page:index,...(fallback?{fallbackBytes:fallback}:{})},reader,chosen??font);
    if(out.ok)changes.push({kind:step.kind,id:ids[index],...(marking?{text:stamped}:{})});
   }else if(assembly.has(step.kind)){
    if(step.kind==='merge'){
@@ -207,7 +276,7 @@ async function edit(bytes,steps,extra){
   if(hit>=0)affected.add(ids[hit]);working=out.output;ids=finalIds;
   self.postMessage({type:'progress',current:j+1,total:steps.length});
  }
- working=sanitizeOutput(stripThumbnails(working));const validation=approved(working);const final=await reader(working,true);
+ working=sanitizeOutput(stripThumbnails(working));const validation=approved(working);const final=finalPagesFast(working);
  if(validation!==ids.length||final.length!==ids.length)stop('output');
  // Confirm every page named in the plan can be rendered from the exact output.
  const added=ids.findIndex(id=>id&&typeof id==='object');

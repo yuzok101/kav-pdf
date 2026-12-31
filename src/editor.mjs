@@ -6,7 +6,7 @@ import { interpret } from './interpret.mjs';
 import { draftStatus,loadDraft,saveDraft,removeDraft,fingerprint } from './device-draft.mjs';
 import { knownXmp } from './xmp-report.mjs';
 import { setupPad } from './draw-pad.mjs';
-import { FONTS, fontBytes, latinCompanion } from './fonts.mjs';
+import { FONTS, fontBytes, latinCompanion, closestFont } from './fonts.mjs';
 import { recordDoc,recordEdit,recordFailure,recordSizes,recordClickDistance,clickToleranceScale,recordCorrection,recordAccepted,diagnose,learningSummary,clearLearning,ocrConfidenceThreshold } from './learn.mjs';
 import { ocrPage } from './ocr.mjs';
 import bidiFactory from 'bidi-js';
@@ -279,7 +279,7 @@ async function persistDeviceDraft(expected){
   if(current.bytes.byteLength>mb||source.bytes.byteLength>mb||!checkedDraftShape(current,source.pages.length,current.pages.length))throw Error('safety');
   const [baseHash,workHash]=await Promise.all([fingerprint(source.bytes),fingerprint(current.bytes)]);
   if(documentId!==id||doc!==current||phase||proposal)throw Error('changed');
-  const r=await saveDraft({documentId:id,original:source.bytes,working:current.bytes,baseHash,workHash,ids:current.ids},expected);
+  const r=await saveDraft({documentId:id,name:current.name,original:source.bytes,working:current.bytes,baseHash,workHash,ids:current.ids},expected);
   if(r.status==='conflict'){acceptDraftMeta(r.meta);draftNotice('הטיוטה השתנתה בלשונית אחרת. לא נכתבה גרסה מעליה. בדקו שוב ובחרו במפורש אם להחליף.');return;}
   if(r.status!=='saved')throw Error('storage');
   if(documentId===id){deviceVersion=r.meta.version;savedDoc=current.stateId;}
@@ -319,7 +319,7 @@ $('draft-open').onclick=async()=>{
    draftNotice(final.status==='expired'?'הטיוטה פגה ונמחקה מהאחסון.':'הטיוטה השתנתה במהלך הבדיקה. לא נפתח קובץ.');return;
   }
   const ids=source.pages.map((_,i)=>({key:`s:${i}`,name:`עמוד ${i+1} במקור`}));
-  base={name:'טיוטה ששוחזרה מהמכשיר',bytes:r.original,pages:source.pages,ids,journal:[]};
+  base={name:r.name||'טיוטה ששוחזרה מהמכשיר',bytes:r.original,pages:source.pages,ids,journal:[]};
   doc={name:base.name,bytes:r.working,pages:work.pages,ids:r.ids,stateId:++serial,journal:[[{kind:'restored'}]]};
   documentId=r.documentId;deviceVersion=version;savedDoc=doc.stateId;generation++;showSource=false;
   showDocumentUI();picture('paper',work.png,'תצוגה חזותית של העמוד הראשון בטיוטה ששוחזרה');$('view-status').textContent='עמוד 1 · טיוטה';
@@ -342,6 +342,7 @@ function statusUI(){
  $('export').hidden=!doc?.journal.length||!!proposal||!!phase;
  $('download').disabled=!doc?.journal.length||!!proposal||!!phase;
  $('signature-btn').disabled=!doc||!!proposal||!!phase;
+ $('add-text-btn').disabled=!doc||!!proposal||!!phase||showSource;
  $('search-run').disabled=!ready||!!phase;
  for(const id of ['doc-audit','txt-page','txt-all','audit-file','outline-load'])$(id).disabled=!ready||!!phase;
  const sameDownload=lastDownload?.doc===doc&&lastDownload.name===currentDownloadName();
@@ -582,7 +583,7 @@ async function setPlan(steps,origin="interpret"){
  if(!r.ok){const msg=`${Number.isInteger(r.count)?`נמצאו ${r.count} מופעים. `:''}${messages[r.reason]??messages.output}`;
   if(origin==='word-edit'){notice(msg,true);return;}clarify(msg);return;}
  proposal={stamp,steps:r.steps,fields:[],origin};$('plan-list').replaceChildren(...r.steps.map(changeLine));
- for(const [i,s] of r.steps.entries())if(overlay.has(s.kind))proposal.fields[i]=placement(s,i);
+ for(const [i,s] of r.steps.entries())if(overlay.has(s.kind)&&origin!=='word-edit')proposal.fields[i]=placement(s,i);
  $('merge-box').hidden=!r.steps.some(s=>s.kind==='merge');$('prepare').disabled=false;$('discard').disabled=false;
  if(origin==='word-edit'){ // click-a-word flow: no card, prepare() shows the changed document + short approve bar
   $('proposal').hidden=true;statusUI();notice('מכין את השינוי…');return;
@@ -1021,7 +1022,8 @@ $('word-word-btn').onclick=()=>wordMode('word');
 let suppressClickUntil=0,scanManual=false;
 $('paper-inner').addEventListener('click',async e=>{
   if(Date.now()<suppressClickUntil)return;
-  if(sigPlacing||sigManual||scanManual)return; // drag handlers own the pointer now
+  if(sigPlacing||sigManual||scanManual||placingAdd)return; // drag handlers own the pointer now
+  if(addMode){handleAddClick(e);return;}
   if(proposal){notice('אשרו או בטלו את השינוי הנוכחי קודם.');return;}
   if(!doc||phase||showSource||$('paper').hidden)return;
   const rect=$('paper').getBoundingClientRect();if(!rect.width)return;
@@ -1112,6 +1114,136 @@ async function refreshLineList(){
   if(!r.lines.length)box.append(node('p','לא נמצא טקסט קריא בעמוד הזה.','small'));
 }
 $('line-list-box').addEventListener('toggle',e=>{if(e.target.open)refreshLineList();});
+
+
+// ---- Add new text anywhere, with style + sampling from existing text ----
+let addMode=null,pendingAdd=null,placingAdd=null;
+for(const f of FONTS){if(f.id==='original')continue;const o=node('option',f.label);o.value=f.id;$('add-font').append(o);}
+$('add-font').value='sans';
+const rgbToHex=c=>'#'+c.map(v=>Math.round(Math.min(1,Math.max(0,v))*255).toString(16).padStart(2,'0')).join('');
+const hexToRgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255);
+function boldVariant(id){
+  const map={sans:'sans-bold','sans-medium':'sans-bold','sans-semibold':'sans-bold','sans-light':'sans-bold',
+   'sans-condensed':'sans-condensed-bold',serif:'serif-bold','serif-medium':'serif-bold',rashi:'rashi-bold',
+   'latin-sans':'latin-sans-bold','latin-serif':'latin-serif-bold'};
+  return map[id]??id;
+}
+function addPreview(){
+  const el=$('add-preview'),text=$('add-text-input').value.trim();
+  el.textContent=text||'תצוגה מקדימה';
+  el.style.color=$('add-color').value;
+  el.style.fontSize=Math.min(40,Math.max(12,$('add-size').valueAsNumber||14))+'px';
+  el.style.fontWeight=$('add-bold').checked?'700':'400';
+  el.style.fontStyle=$('add-italic').checked?'italic':'normal';
+  el.style.textDecoration=$('add-underline').checked?'underline':'none';
+  el.style.textAlign=$('add-align').value;
+}
+for(const id of ['add-text-input','add-font','add-size','add-color','add-align','add-bold','add-italic','add-underline'])
+  $(id).addEventListener('input',addPreview);
+function openAddDialog(){
+  addPreview();
+  if(!$('add-text-dialog').open)$('add-text-dialog').showModal();
+  $('add-text-input').focus();
+}
+$('add-text-btn').onclick=()=>{
+  if(!doc||proposal||phase)return;
+  pendingAdd=null;addMode='place';markSelection(null);
+  notice('לחצו על המקום בעמוד שבו יופיע הטקסט החדש.');
+  $('display').scrollIntoView({block:'nearest'});
+};
+$('add-cancel').onclick=()=>{$('add-text-dialog').close();pendingAdd=null;addMode=null;};
+$('add-sample').onclick=()=>{
+  $('add-text-dialog').close();addMode='sample';
+  notice('לחצו על מילה קיימת במסמך — הסגנון שלה יועתק לטקסט החדש.');
+};
+async function handleAddClick(e){
+  if(!doc||phase||proposal||showSource)return;
+  const rect=$('paper').getBoundingClientRect();if(!rect.width)return;
+  const p=doc.pages[selection];
+  const x=(e.clientX-rect.left)/rect.width*p.width, y=(e.clientY-rect.top)/rect.height*p.height;
+  if(addMode==='place'){
+    addMode=null;pendingAdd={x,y,page:selection};
+    $('add-sample-note').textContent='';
+    openAddDialog();return;
+  }
+  if(addMode==='sample'){
+    addMode=null;const stamp=generation;
+    const r=await query('word',{bytes:doc.bytes,index:selection,x,y},12000);
+    if(stamp!==generation||!doc)return;
+    if(!r.ok){notice('לא נמצאה מילה לדגימה במקום הזה. נסו ללחוץ על מילה עצמה.',true);openAddDialog();return;}
+    const fontId=closestFont(r.fontName??'');
+    $('add-font').value=fontId;
+    $('add-size').value=String(Math.round(r.size*10)/10);
+    if(Array.isArray(r.color))$('add-color').value=rgbToHex(r.color);
+    $('add-bold').checked=!!r.bold;
+    $('add-italic').checked=!!r.italic;
+    $('add-align').value=r.rtlLine?'right':'left';
+    const exact=/noto/i.test(r.fontName??'');
+    $('add-sample-note').textContent=exact
+      ?`נדגם מהמילה „${displayText(r.logicalWord??r.word)}”: אותו גופן, גודל, משקל וצבע בדיוק.`
+      :`נדגם מהמילה „${displayText(r.logicalWord??r.word)}”: אותו גודל, משקל וצבע בדיוק. הגופן המקורי (${r.fontName||'לא ידוע'}) אינו חופשי לכתיבה, אז נבחר הפונט החופשי הקרוב ביותר באותו משקל.`;
+    notice('הסגנון נדגם מהמילה. אפשר לשנות כל פרט לפני המיקום.');
+    openAddDialog();
+  }
+}
+function clearPlacingAdd(){
+  placingAdd?.el.remove();placingAdd=null;$('add-place-bar').hidden=true;
+}
+$('add-text-form').addEventListener('submit',e=>{
+  e.preventDefault();
+  const text=$('add-text-input').value.trim();
+  if(!text){notice('כתבו את הטקסט שתרצו להוסיף.',true);$('add-text-input').focus();return;}
+  if(!pendingAdd)pendingAdd={x:doc.pages[selection].width-40,y:60,page:selection};
+  const size=Math.min(72,Math.max(6,$('add-size').valueAsNumber||14));
+  const fontId=$('add-bold').checked?boldVariant($('add-font').value):$('add-font').value;
+  const step={kind:'add-text',page:pendingAdd.page,text,x:pendingAdd.x,y:pendingAdd.y,size,
+    fontId,align:$('add-align').value,direction:'auto',
+    colorRgb:hexToRgb($('add-color').value),italic:$('add-italic').checked,underline:$('add-underline').checked};
+  $('add-text-dialog').close();
+  // Draggable overlay on the page before committing.
+  clearPlacingAdd();
+  const el=node('div',text,'add-text-overlay');el.dir='auto';
+  el.style.color=$('add-color').value;
+  el.style.fontWeight=$('add-bold').checked?'700':'400';
+  el.style.fontStyle=$('add-italic').checked?'italic':'normal';
+  el.style.textDecoration=$('add-underline').checked?'underline':'none';
+  $('paper-inner').append(el);
+  placingAdd={step,el};
+  const place=()=>{
+    const inner=$('paper-inner'),p=doc.pages[selection];
+    const scale=inner.clientWidth/p.width;
+    el.style.fontSize=(size*scale)+'px';
+    const w=el.offsetWidth;
+    const leftPx=step.x*scale-(step.align==='right'?w:step.align==='center'?w/2:0);
+    el.style.left=leftPx+'px';
+    el.style.top=(step.y*scale-size*scale)+'px';
+  };
+  place();requestAnimationFrame(place);
+  $('add-place-bar').hidden=false;
+  notice('גררו את הטקסט למקום הרצוי ואשרו בסרגל למטה.');
+  let drag=null;
+  el.addEventListener('pointerdown',ev=>{
+    ev.preventDefault();el.setPointerCapture(ev.pointerId);
+    drag={x0:ev.clientX,y0:ev.clientY,stepX:step.x,stepY:step.y};
+  });
+  el.addEventListener('pointermove',ev=>{
+    if(!drag)return;
+    const inner=$('paper-inner'),p=doc.pages[selection],scale=inner.clientWidth/p.width;
+    step.x=Math.min(p.width-4,Math.max(4,drag.stepX+(ev.clientX-drag.x0)/scale));
+    step.y=Math.min(p.height-4,Math.max(10,drag.stepY+(ev.clientY-drag.y0)/scale));
+    place();
+  });
+  el.addEventListener('pointerup',()=>{drag=null;suppressClickUntil=Date.now()+400;});
+  el.addEventListener('pointercancel',()=>{drag=null;});
+});
+$('add-place-cancel').onclick=()=>{clearPlacingAdd();pendingAdd=null;notice('הוספת הטקסט בוטלה.');};
+$('add-place-ok').onclick=async()=>{
+  if(!placingAdd)return;
+  const step=placingAdd.step;clearPlacingAdd();pendingAdd=null;
+  recordEdit();
+  await setPlan([step],'word-edit');
+  if(proposal?.origin==='word-edit'){compareMode('after');await prepare();}
+};
 
 // ---- Hover/touch highlight + scanned-area rewrite ----
 // Word boxes of the shown page, fetched once per page, so moving the

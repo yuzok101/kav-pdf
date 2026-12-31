@@ -16,7 +16,7 @@ const extract=(s)=>{
 const fail=(question,kind='clarify')=>({ok:false,kind,question});
 const cleaned=s=>s.replace(/^(?:בבקשה\s+|אפשר\s+|נא\s+)/u,'').replace(/[.!?]+$/u,'').trim();
 const marker=/^\s*[,;]?\s*(?:(?:ו?באותו עמוד)\s+)?(?:(?:ו?אז|ואחר כך|ולאחר מכן)\s+)?/u;
-const commands=s=>s.split(/\s*;\s*|,\s*(?=(?:ו?באותו עמוד|ו?אז|ואחר כך|ולאחר מכן|ו?(?:החלף|תשנה|שנה|הוסף|תוסיף|שים|תשים|כתוב|תכתוב|מחק|תמחק|העבר|תעביר)\s))/u);
+const commands=s=>s.split(/\s*;\s*|,\s*(?=(?:ו?באותו עמוד|ו?אז|ואחר כך|ולאחר מכן|ו?(?:החלף|תשנה|שנה|הוסף|תוסיף|שים|תשים|כתוב|תכתוב|מחק|תמחק|העבר|תעביר)\s))|\s+(?=(?:ואחר כך|ולאחר מכן|ואז)\s)|\s+ו(?=(?:החלף|תשנה|שנה|הוסף|תוסיף|שים|תשים|כתוב|תכתוב|מחק|תמחק|העבר|תעביר)\s)/u);
 function loc(s){return {horizontal:/ימי[ןנ]/u.test(s)?'right':/שמאל/u.test(s)?'left':null,vertical:/למעלה|עליון/u.test(s)?'top':/למטה|תחתון/u.test(s)?'bottom':null};}
 function range(s){const tail=s.match(/(?:ה?עמודים|טווח)\s+([\d\s,–-]+)$/u)?.[1]?.trim();if(!tail)return null; const items=[];for(const tok of tail.split(/\s*,\s*/u)){const m=tok.match(/^(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?$/u);if(!m)return null;const a=+m[1],b=+(m[2]??a);if(a<1||b<a||b-a>7)return null;for(let i=a;i<=b;i++)items.push(i);}return items;}
 export function interpret(text,count){
@@ -35,7 +35,7 @@ export function interpret(text,count){
    const locate=n=>n===-1?(explicitOriginal?count-1:order.at(-1)):(explicitOriginal?(n<=count?n-1:undefined):order[n-1]);
    if(refs.some(n=>!order.includes(locate(n))))return fail('העמוד שציינתם אינו זמין בסדר שנבחר.');
    if(same&&(last===null||refs.length))return fail('לא ברור לאיזה עמוד מתייחסת ההוראה. ציינו עמוד אחד.');
-   const page=same?last:refs.length?locate(refs[0]):follow&&last!==null?last:count===1?0:null;
+   const page=same?last:refs.length?locate(refs[0]):(follow||steps.length)&&last!==null?last:count===1?0:null;
    const vals=[...s.matchAll(/§(\d+)§/gu)].map(x=>parts[+x[1]]);
    const pageLess=s.replace(pageRE,' ').replace(/^(?:ב?עמוד\s*|,\s*)/u,'').trim();
    const noRef=s.replace(pageRE,' ').replace(/(?:במקור|המקורי|הנוכחי|עכשיו|בסדר החדש)/gu,'').replace(/\s+/gu,' ').trim();

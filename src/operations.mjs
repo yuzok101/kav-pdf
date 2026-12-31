@@ -192,23 +192,51 @@ export async function runOperation(inputs,op,reader,fontBytes){
       append(d,page,`${num(op.width)} 0 0 ${num(-h)} ${num(op.x)} ${num(op.y+h)} cm /${tag} Do`,matrix);
     }else if(op.kind==='add-text'){
       text=op.text;
-      if(typeof text!=='string'||!SAFE.test(text)||text.trim()!==text||!bounded(op.size,9,44)||!(fontBytes instanceof Uint8Array))stop('request');
-      font=new pdf.Font('Stage0DejaVuSans',fontBytes);
+      if(typeof text!=='string'||!SAFE.test(text)||text.trim()!==text||!bounded(op.size,6,72)||!(fontBytes instanceof Uint8Array))stop('request');
+      font=new pdf.Font('KavAddText',fontBytes);
       const dir=op.direction??'rtl',align=op.align??'left';
       const colors={ink:'0.10 0.20 0.27',black:'0 0 0',teal:'0.04 0.33 0.28'};
-      if(!['rtl','ltr','auto'].includes(dir)||!['left','right','center'].includes(align)||!Object.hasOwn(colors,op.color??'ink'))stop('request');
-      const tone=colors[op.color??'ink'];
-      const glyphs=[...visual(text,dir)].map(c=>font.encodeCharacter(c));
-      if(glyphs.some(v=>v<=0||v>65535))stop('missing-glyph');
-      const w=op.size*glyphs.reduce((s,g)=>s+font.advanceGlyph(g),0);
-      // DejaVu Sans metrics plus side-bearing allowance. The render gate
-      // checks that the proposed output actually stays inside this rectangle.
+      let tone;
+      if(Array.isArray(op.colorRgb)){
+        if(op.colorRgb.length!==3||op.colorRgb.some(v=>!bounded(v,0,1)))stop('request');
+        tone=op.colorRgb.map(v=>num(v)).join(' ');
+      }else{
+        if(!Object.hasOwn(colors,op.color??'ink'))stop('request');
+        tone=colors[op.color??'ink'];
+      }
+      if(!['rtl','ltr','auto'].includes(dir)||!['left','right','center'].includes(align))stop('request');
+      if(op.underline!==undefined&&typeof op.underline!=='boolean')stop('request');
+      if(op.italic!==undefined&&typeof op.italic!=='boolean')stop('request');
+      // Per-character font: main font, companion (Latin/digits) as fallback,
+      // so added text with numbers stays real extractable text.
+      let fallback=null;
+      if(op.fallbackBytes instanceof Uint8Array)fallback=new pdf.Font('KavAddTextLatin',op.fallbackBytes);
+      const chars=[...visual(text,dir)];
+      const runs=[];
+      for(const c of chars){
+        let f=font,g=font.encodeCharacter(c);
+        if((g<=0||g>65535)&&fallback){const g2=fallback.encodeCharacter(c);if(g2>0&&g2<=65535){f=fallback;g=g2;}}
+        if(g<=0||g>65535){fallback?.destroy();stop('missing-glyph');}
+        const wch=op.size*f.advanceGlyph(g);
+        if(runs.length&&runs.at(-1).font===f)runs.at(-1).glyphs.push(g),runs.at(-1).width+=wch;
+        else runs.push({font:f,glyphs:[g],width:wch});
+      }
+      const w=runs.reduce((s,r)=>s+r.width,0);
       const left=op.x-(align==='right'?w:align==='center'?w/2:0);
-      box=[left-2,op.y-op.size*1.02,left+w+2,op.y+op.size*.33];boxWithin(box,pageBox);
+      box=[left-2,op.y-op.size*1.02,left+w+2,op.y+op.size*.45];boxWithin(box,pageBox);
       if(op.snapGuard){const q=op.snapGuard;if(!Array.isArray(q)||q.length!==4||q.some(v=>!Number.isFinite(v))||!(box[2]<=q[0]||q[2]<=box[0]||box[3]<=q[1]||q[3]<=box[1]))stop('overlap');}
-      const tag=resource(d,page,'Font',d.addFont(font));
-      const enc=glyphs.map(x=>x.toString(16).padStart(4,'0')).join('');
-      append(d,page,`${tone} rg BT /${tag} ${num(op.size)} Tf 1 0 0 -1 ${num(left)} ${num(op.y)} Tm <${enc}> Tj ET`,matrix);
+      const tags=new Map();
+      for(const r of runs)if(!tags.has(r.font))tags.set(r.font,resource(d,page,'Font',d.addFont(r.font)));
+      const shear=op.italic?-0.25:0;
+      let content=`${tone} rg `,cursor=left;
+      for(const r of runs){
+        const enc=r.glyphs.map(x=>x.toString(16).padStart(4,'0')).join('');
+        content+=`BT /${tags.get(r.font)} ${num(op.size)} Tf 1 0 ${num(shear)} -1 ${num(cursor)} ${num(op.y)} Tm <${enc}> Tj ET `;
+        cursor+=r.width;
+      }
+      if(op.underline)content+=`${tone} RG ${num(Math.max(.6,op.size/14))} w ${num(left)} ${num(op.y+op.size*.14)} m ${num(left+w)} ${num(op.y+op.size*.14)} l S`;
+      append(d,page,content,matrix);
+      fallback?.destroy();
     }else{
       const path=pathFor(op);
       box=[op.x-1,op.y-1,op.x+op.width+1,op.y+op.height+1];boxWithin(box,pageBox);
@@ -218,8 +246,14 @@ export async function runOperation(inputs,op,reader,fontBytes){
     if(gate(out)!==n)stop('output');
     const final=await reader(output);if(final.length!==n)stop('output');
     for(let i=0;i<n;i++){
-      const expected=checkedText(orig[i]+(i===op.page&&text?text:''));
-      if(checkedText(final[i])!==expected)stop('logical-order');
+      const before=checkedText(orig[i]),after=checkedText(final[i]);
+      if(i===op.page&&text){
+        // Added text may extract at its reading position, not at the end:
+        // removing it once must leave exactly the original text.
+        const added=checkedText(text),at=after.indexOf(added);
+        const bag=s=>[...s].sort().join('');
+        if(!((at>=0&&after.slice(0,at)+after.slice(at+added.length)===before)||bag(after)===bag(before+added)))stop('logical-order');
+      }else if(after!==before)stop('logical-order');
     }
     const changedPixels=verifyPixels(source,out,n,op.page,box);
     return {ok:true,kind:op.kind,output,page:op.page,pages:n,box,changedPixels,sourcePage:op.page,sourceDoc:0};
