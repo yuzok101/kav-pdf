@@ -4,7 +4,7 @@ import * as pdf from 'mupdf';
 import { getDocument,GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import fontRaw from './edit-font.ttf?inline';
-import { gate, LIMITS, Refusal, stop, render, stripDigitalSignature, hasDigitalSignature, replaceLine, replaceLineStyled, replaceAtGeometry, replaceFlattened, locateFullLine, locateWord, wordAt, pageLines, pageWords, visual } from './engine.mjs';
+import { gate, LIMITS, Refusal, stop, render, stripDigitalSignature, hasDigitalSignature, sanitizeOutput, replaceLine, replaceLineStyled, replaceAtGeometry, replaceFlattened, locateFullLine, locateWord, wordAt, pageLines, pageWords, visual } from './engine.mjs';
 import { fontBytes, closestFont, latinCompanion } from './fonts.mjs';
 import { inventory,plainText } from './document-info.mjs';
 import { localSearch } from './search-local.mjs';
@@ -207,7 +207,7 @@ async function edit(bytes,steps,extra){
   if(hit>=0)affected.add(ids[hit]);working=out.output;ids=finalIds;
   self.postMessage({type:'progress',current:j+1,total:steps.length});
  }
- working=stripThumbnails(working);const validation=approved(working);const final=await reader(working,true);
+ working=sanitizeOutput(stripThumbnails(working));const validation=approved(working);const final=await reader(working,true);
  if(validation!==ids.length||final.length!==ids.length)stop('output');
  // Confirm every page named in the plan can be rendered from the exact output.
  const added=ids.findIndex(id=>id&&typeof id==='object');

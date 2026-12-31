@@ -91,6 +91,62 @@ export function stripDigitalSignature(bytes){
     return {bytes:out,removed:info.signed};
   }finally{d.destroy();}
 }
+// Strict output hygiene (Yoni, 2027-01-01: strictest information security).
+// The edited copy carries no document metadata and no active content:
+// Info dictionary and XMP are removed, OpenAction/additional-actions are
+// removed, embedded files and document JavaScript name trees are removed,
+// and annotations that can run or fetch something (JavaScript, Launch, URI,
+// SubmitForm, ImportData, remote GoTo, file attachments, rich media) are
+// stripped. Visible page content, ordinary form fields and internal links
+// stay. Applied to every edit result before it can be downloaded.
+export function sanitizeOutput(bytes){
+  const d=new pdf.PDFDocument(bytes);
+  try{
+    if(d.needsPassword())return bytes;
+    const trailer=d.getTrailer(),root=trailer.get('Root');
+    trailer.delete('Info');
+    for(const k of ['Metadata','OpenAction','AA','Perms','PieceInfo'])root.delete(k);
+    const names=root.get('Names');
+    if(!names.isNull()){
+      const n=names.resolve();
+      if(n.isDictionary()){n.delete('EmbeddedFiles');n.delete('JavaScript');}
+    }
+    const acro=root.get('AcroForm');
+    if(!acro.isNull()){
+      const a=acro.resolve();
+      if(a.isDictionary()){a.delete('XFA');a.delete('AA');}
+    }
+    const dangerous=new Set(['JavaScript','Launch','URI','SubmitForm','ImportData','GoToR','GoToE','Sound','Movie','SetOCGState','Rendition','Trans','GoTo3DView']);
+    const badAnnot=a=>{
+      const r=a.isNull()?a:a.resolve();
+      if(!r.isDictionary())return true;
+      if(['FileAttachment','Sound','Movie','RichMedia','3D','Screen'].includes(r.get('Subtype').asName()))return true;
+      const act=r.get('A');
+      if(!act.isNull()){
+        const ad=act.resolve();
+        if(ad.isDictionary()&&dangerous.has(ad.get('S').asName()))return true;
+      }
+      return false;
+    };
+    for(let i=0;i<d.countPages();i++){
+      const page=d.findPage(i);
+      page.delete('AA');page.delete('PieceInfo');page.delete('Metadata');
+      const annotsRaw=page.get('Annots');
+      if(annotsRaw.isNull())continue;
+      const annots=annotsRaw.resolve();
+      if(!annots.isArray())continue;
+      const kept=d.newArray();
+      annots.forEach(a=>{
+        if(badAnnot(a))return;
+        const r=a.resolve();
+        if(r.isDictionary()){r.delete('AA');r.delete('PA');}
+        kept.push(a);
+      });
+      if(kept.length)page.put('Annots',kept);else page.delete('Annots');
+    }
+    return consume(d.saveToBuffer({incremental:'no',garbage:4,compress:'yes'}));
+  }finally{d.destroy();}
+}
 // PDF content lexer for ordinary page streams. Byte offsets are preserved; unsupported
 // constructs fail closed. Tokenizer never treats text in strings/comments as operators.
 function tokens(s){
