@@ -1494,6 +1494,8 @@ function startSigManual(){
   document.querySelector('.paper-canvas')?.scrollIntoView({block:'center'});
 }
 
+// Prune expired learned corrections on page load, not only on first use.
+try{learningSummary();}catch{}
 // ---- "מה למדתי": local learning summary + delete ----
 const failureHe={'image-text':'טקסט כתמונה סרוקה','low-contrast':'סריקה חלשה','low-confidence':'סריקה מטושטשת','rotated':'עמוד מסובב','blank':'עמוד כמעט ריק','skipped-lines':'שורות שנדלגו','ocr-empty':'זיהוי שלא מצא מילים','ocr-error':'תקלת זיהוי'};
 function refreshLearnPanel(){

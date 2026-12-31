@@ -15,7 +15,12 @@ const sri={
   for(const name of Object.keys(bundle)){
    if(!/\.html$/.test(name))continue;
    const file=join(dir,name);
+   // boot-watchdog.js ships from public/ unhashed; hash the copied file
+   // so its <script> tag gets SRI like every bundled asset.
+   try{hashes.set('boot-watchdog.js','sha384-'+createHash('sha384').update(readFileSync(join(dir,'boot-watchdog.js'))).digest('base64'));}catch{}
    writeFileSync(file,readFileSync(file,'utf8').replace(/ crossorigin(?=[ >])/g,'').replace(
+    /(<script\b[^>]*?\bsrc=")(\.\/|\/)?(boot-watchdog\.js)(")/g,
+    (m,pre,dot,path,post)=>{const hash=hashes.get(path);return hash?`${pre}${dot??''}${path}${post} integrity="${hash}"`:m;}).replace(
     /(<(?:script|link)\b[^>]*?\b(?:src|href)=")(\.\/)?(assets\/[^"]+)(")/g,
     (m,pre,dot,path,post)=>{
      const hash=hashes.get(path);

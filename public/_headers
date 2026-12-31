@@ -10,14 +10,20 @@
   Cross-Origin-Resource-Policy: same-origin
   X-Permitted-Cross-Domain-Policies: none
   X-Robots-Tag: noindex, nofollow
-  Cache-Control: no-cache
+  ! Access-Control-Allow-Origin
 
 /
   Content-Type: text/html; charset=utf-8
+  Cache-Control: no-cache
 /index.html
   Content-Type: text/html; charset=utf-8
+  Cache-Control: no-cache
 /source.html
   Content-Type: text/html; charset=utf-8
+  Cache-Control: no-cache
+/404.html
+  Content-Type: text/html; charset=utf-8
+  Cache-Control: no-cache
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 /assets/*.css
@@ -32,6 +38,7 @@
   Content-Type: font/ttf
 /boot-watchdog.js
   Content-Type: text/javascript; charset=utf-8
+  Cache-Control: no-cache
 /ocr/*.js
   Content-Type: text/javascript; charset=utf-8
   Cache-Control: public, max-age=604800

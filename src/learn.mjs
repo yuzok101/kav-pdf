@@ -4,17 +4,36 @@
 // (localStorage): no document, page image or personal content is ever
 // sent anywhere. Stored: anonymous counters, failure kinds, click
 // distances that worked, font-size buckets, and short word corrections
-// the user typed (no digits, capped) so a word OCR misreads the same
-// way twice is fixed automatically the second time.
+// the user typed (no digits, capped at 200) so a word OCR misreads the
+// same way twice is fixed automatically the second time. Each word
+// correction expires 30 days after it was last used (or created), and
+// expired corrections are pruned on load — nothing learned is kept
+// forever. The "מה למדתי" panel states exactly this to the user.
 const KEY='kav-pdf-learn-v1';
 const blank=()=>({v:1,pages:0,docs:0,edits:0,ocrPages:0,ocrWords:0,
   failures:{},corrections:{},clickDist:[],sizes:{},confAccepted:0,confCorrected:0,
   lastReasons:[]});
+export const CORRECTION_TTL_MS=30*24*60*60*1000;
 let state=null;
+// Corrections are {to, at} since v1.1; older records stored a bare
+// string. Migrate those with a fresh 30-day clock (their true age is
+// unknown) and prune anything past its expiry.
+function normaliseCorrections(s,now){
+  const out={};let changed=false;
+  for(const [wrong,v] of Object.entries(s.corrections||{})){
+    const entry=typeof v==='string'?{to:v,at:now}:v;
+    if(typeof v==='string')changed=true;
+    if(!entry||typeof entry.to!=='string'||!Number.isFinite(entry.at)){changed=true;continue;}
+    if(now-entry.at>CORRECTION_TTL_MS){changed=true;continue;}
+    out[wrong]=entry;
+  }
+  s.corrections=out;return changed;
+}
 function load(){
   if(state)return state;
   try{const raw=localStorage.getItem(KEY);state=raw?{...blank(),...JSON.parse(raw)}:blank();}
   catch{state=blank();}
+  if(normaliseCorrections(state,Date.now()))save();
   return state;
 }
 function save(){try{localStorage.setItem(KEY,JSON.stringify(state));}catch{}}
@@ -47,10 +66,13 @@ export function clickToleranceScale(){
 const safeWord=w=>typeof w==='string'&&w.length>=2&&w.length<=24&&!/\d/u.test(w);
 export function recordCorrection(wrong,right){
   if(!safeWord(wrong)||!safeWord(right)||wrong===right)return;
-  const s=load();
+  const s=load();normaliseCorrections(s,Date.now());
   const keys=Object.keys(s.corrections);
-  if(keys.length>=200&&!(wrong in s.corrections))delete s.corrections[keys[0]];
-  s.corrections[wrong]=right;s.confCorrected++;save();
+  if(keys.length>=200&&!(wrong in s.corrections)){
+    const oldest=keys.sort((a,b)=>s.corrections[a].at-s.corrections[b].at)[0];
+    delete s.corrections[oldest];
+  }
+  s.corrections[wrong]={to:right,at:Date.now()};s.confCorrected++;save();
 }
 export function recordOcr(words){
   const s=load();s.ocrPages++;s.ocrWords+=words.length;save();
@@ -66,11 +88,18 @@ export function ocrConfidenceThreshold(){
 }
 // Apply learned corrections to freshly recognised words.
 export function applyCorrections(words){
-  const s=load();let fixed=0;
+  const s=load();const now=Date.now();
+  let fixed=0,touched=false;
+  if(normaliseCorrections(s,now))touched=true;
   for(const w of words){
-    const right=s.corrections[w.text];
-    if(right&&right!==w.text){w.rawText=w.text;w.text=right;w.learned=true;fixed++;}
+    const entry=s.corrections[w.text];
+    if(entry&&entry.to!==w.text){
+      w.rawText=w.text;w.text=entry.to;w.learned=true;fixed++;
+      // Last use restarts the 30-day expiry; persist at most daily.
+      if(now-entry.at>24*60*60*1000){entry.at=now;touched=true;}
+    }
   }
+  if(touched)save();
   return fixed;
 }
 // Diagnose why a page did not recognise, from anonymous page signals.
@@ -94,7 +123,7 @@ export function diagnose({hasText,wordCount,meanConf,inkRatio,contrast,rotated}=
 export function learningSummary(){
   const s=load();
   return{pages:s.pages,docs:s.docs,edits:s.edits,ocrPages:s.ocrPages,
-    ocrWords:s.ocrWords,corrections:Object.keys(s.corrections).length,
+    ocrWords:s.ocrWords,corrections:Object.keys(s.corrections).length,correctionTtlDays:30,
     failures:s.failures,tolerance:clickToleranceScale(),
     threshold:ocrConfidenceThreshold()};
 }
