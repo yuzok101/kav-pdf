@@ -161,7 +161,7 @@ async function edit(bytes,steps,extra){
  const needInfo=Array.isArray(steps)&&steps.some(st=>(st.kind==='replace'||st.kind==='title')&&!st.geometry);
  const info=needInfo?await reader(bytes,true):null;if(info&&info.length!==n)stop('output');
  if(!Array.isArray(steps)||steps.length<1||steps.length>4)stop('request');
- let working=bytes, ids=Array.from({length:n},(_,i)=>i), changes=[], affected=new Set();
+ let working=bytes, ids=Array.from({length:n},(_,i)=>i), changes=[], affected=new Set(), flattened=[];
  for(const [j,step] of steps.entries()){
   if(!step||typeof step.kind!=='string'||!allowedKind(step.kind))return requestRefusal('request',j);
   const index=ids.indexOf(step.page);
@@ -273,6 +273,10 @@ async function edit(bytes,steps,extra){
    if(out.ok){changes.push({kind:step.kind,id:step.page,order:finalIds});if(hit>=0)affected.add(ids[hit]);for(const id of finalIds)affected.add(id);}
   }else return requestRefusal('request',j);
   if(!out?.ok)return requestRefusal(out?.reason??'output',j);
+  // A flattened page is an image plus only the new line as text: the
+  // editor must know, so clicks on the pictured words go to OCR
+  // instead of a dead-end "no word here" (Yoni 2027-01-01).
+  if(out.kind==='flattened'&&hit>=0&&!flattened.includes(hit))flattened.push(hit);
   if(hit>=0)affected.add(ids[hit]);working=out.output;ids=finalIds;
   self.postMessage({type:'progress',current:j+1,total:steps.length});
  }
@@ -282,7 +286,7 @@ async function edit(bytes,steps,extra){
  const added=ids.findIndex(id=>id&&typeof id==='object');
  const first=added>=0?added:ids.findIndex(id=>affected.has(id));const focus=first<0?0:first;
  const png=render(working,focus);
- return {ok:true,output:working,pages:publicPages(final),order:ids,changes,focus,png,signatureRemoved};
+ return {ok:true,output:working,pages:publicPages(final),order:ids,changes,focus,png,signatureRemoved,flattened};
 }
 function snapTarget(page,{x,y}){
  if(!page?.bounded||![x,y].every(Number.isFinite))return null;

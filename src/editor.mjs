@@ -635,7 +635,8 @@ async function prepare(){
   if(!r.ok){const at=steps[r.index]?.page;if(quick)cleanProposal();notice(`${Number.isInteger(at)?`לא ניתן היה להשלים פעולה בעמוד ${at+1}. `:''}לא בוצעו שינויים. ${messages[r.reason]??messages.output}`,true);return;}
   const uid=++serial;
   const ids=r.order.map((n,i)=>Number.isInteger(n)?doc.ids[n]:typeof n==='object'?{key:`${uid}:new:${i}`,name:n.kind==='blank'?'עמוד ריק חדש':`עותק של ${doc.ids[n.origin].name}`}:{key:`${uid}:${n}`,name:`מקור ${Number(n.slice(1).split(':')[0])+1} · עמוד ${Number(n.split(':')[1])+1}`});
-  pending={name:doc.name,stateId:uid,bytes:r.output,signatureRemoved:!!r.signatureRemoved,pages:r.pages,ids,journal:[...doc.journal,r.changes],stamp:request.stamp,origin:request.origin,review:request.origin==='search-plan'?new Set(steps.map(s=>doc.ids[s.page].key)):new Set(),shown:new Set()};
+  pending={name:doc.name,stateId:uid,bytes:r.output,signatureRemoved:!!r.signatureRemoved,pages:r.pages,ids,journal:[...doc.journal,r.changes],stamp:request.stamp,origin:request.origin,review:request.origin==='search-plan'?new Set(steps.map(s=>doc.ids[s.page].key)):new Set(),shown:new Set(),
+   flattened:new Set([...(doc.flattened??[]),...(r.flattened??[]).map(i=>ids[i]?.key).filter(Boolean)])};
   $('proposal-actions').hidden=true;$('placements').hidden=true;$('merge-box').hidden=true;$('comparison').hidden=false;
   const select=$('compare-page');select.replaceChildren();
   const omitted=doc.ids.filter(x=>!ids.some(y=>y.key===x.key));
@@ -1039,9 +1040,16 @@ $('paper-inner').addEventListener('click',async e=>{
   const r=await query('word',{bytes:doc.bytes,index:selection,x,y},12000);
   if(stamp!==generation||!doc)return;
   if(!r.ok){
-    // A page WITH a text layer never triggers OCR (it only slows dense
-    // pages down): the click simply missed every word.
-    if(p.text){
+    // A page with a FULL text layer never triggers OCR (it only slows
+    // dense pages down): the click simply missed every word. But a
+    // page flattened by an earlier edit is a picture plus only the
+    // new line as text, and a reopened such file has just a handful
+    // of text words — there the pictured words must go to OCR, never
+    // to a dead-end notice (Yoni 2027-01-01: after two edits no word
+    // could be chosen).
+    await refreshHoverWords();
+    if(stamp!==generation||!doc)return;
+    if(p.text&&!pageNeedsOcr()){
       notice('לא נמצאה מילה קריאה במקום הזה. אפשר ללחוץ על מילה או קרוב אליה — היא תודגש במעבר העכבר.',true);
       return;
     }
@@ -1257,8 +1265,17 @@ $('add-place-ok').onclick=async()=>{
 // Word boxes of the shown page, fetched once per page, so moving the
 // mouse (or touching) highlights exactly the word a click would pick —
 // in a dense table you see the target before you click.
-let hoverWords=[],hoverKey='';
+let hoverWords=[],hoverKey='',textWordCount=0,hoverLoading=null;
 const ocrCache=new Map();
+// True when the shown page's text layer cannot cover what is pictured:
+// no text at all, a page flattened by an earlier edit, or only a
+// handful of text words (a flattened file reopened from disk).
+function pageNeedsOcr(){
+ if(!doc)return false;
+ if(!doc.pages[selection]?.text)return true;
+ if(doc.flattened?.has(doc.ids[selection]?.key))return true;
+ return textWordCount<25;
+}
 const distToBox=(box,x,y)=>Math.hypot(Math.max(box[0]-x,0,x-box[2]),Math.max(box[1]-y,0,y-box[3]));
 function nearestFrom(words,x,y){
  let best=null;const scale=clickToleranceScale();
@@ -1274,7 +1291,7 @@ function nearestFrom(words,x,y){
 // makes the recognised words hoverable/clickable like real text.
 async function ocrWordsForPage(){
  if(!doc)return[];
- if(doc.pages[selection]?.text)return[]; // text layer present: never OCR
+ if(doc.pages[selection]?.text&&!pageNeedsOcr())return[]; // full text layer: never OCR
  const key=generation+':'+selection;
  if(ocrCache.has(key))return ocrCache.get(key);
  const p=doc.pages[selection];
@@ -1323,15 +1340,19 @@ function openOcrEdit(w){
  $('word-text').value=w.text;$('word-text').select();
 }
 async function refreshHoverWords(){
- if(!doc||showSource){hoverWords=[];hoverKey='';return;}
+ if(!doc||showSource){hoverWords=[];hoverKey='';textWordCount=0;return;}
  const key=generation+':'+selection;
- if(key===hoverKey)return;
+ if(key===hoverKey)return hoverLoading;
  hoverKey=key;
- const r=await query('words',{bytes:doc.bytes,index:selection},12000);
- if(hoverKey===key&&r.ok){
-   hoverWords=[...r.words,...(ocrCache.get(key)??[])];
-   recordSizes(r.words);
- }
+ hoverLoading=(async()=>{
+  const r=await query('words',{bytes:doc.bytes,index:selection},12000);
+  if(hoverKey===key&&r.ok){
+    hoverWords=[...r.words,...(ocrCache.get(key)??[])];
+    textWordCount=r.words.length;
+    recordSizes(r.words);
+  }
+ })();
+ return hoverLoading;
 }
 function nearestHover(x,y){return nearestFrom(hoverWords,x,y);}
 function hoverAt(e){
