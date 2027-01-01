@@ -39,9 +39,9 @@ function signatureInfo(d){
     const k=refKey(o); if(k!==null){if(seen.has(k))return;seen.add(k); o=o.resolve(); if(o.isStream())return;}
     if(o.isDictionary()){
       const type=o.get('Type').asName(), ft=o.get('FT').asName();
-      if(type==='Sig'||PROTECTED_FIELDS.some(x=>!o.get(x).isNull()))signed=true;
+      if(type==='Sig'||PROTECTED_FIELDS.some(x=>!o.get(x).isNull())||!o.get('DSS').isNull())signed=true;
       if(ft==='Sig'){if(o.get('V').isNull())emptyField=true;else signed=true;}
-      o.forEach((v,k)=>{if(k!=='Parent')walk(v,depth+1);});
+      o.forEach((v,k)=>{walk(v,depth+1);});
     }else if(o.isArray()){o.forEach(v=>walk(v,depth+1));}
   };
   walk(root,0);
@@ -51,99 +51,483 @@ export function hasDigitalSignature(bytes){
   const d=new pdf.PDFDocument(bytes);
   try{return signatureInfo(d).signed;}finally{d.destroy();}
 }
+// ---- Output security: signatures, active content, attachments, hidden
+// content (Yoni, 2027-01-01). The edited copy must carry none of these,
+// however deeply nested: JavaScript on a form field or its widget,
+// embedded files wherever referenced, a digital signature that would
+// otherwise show as invalid, or text a reader cannot see but can extract.
+const objResolve=o=>{if(!o||o.isNull())return o;try{return o.isStream()?o:o.resolve();}catch{return o;}};
+const objDict=o=>{const r=objResolve(o);return r&&r.isDictionary()?r:null;};
+const objName=(o,k)=>{const r=objDict(o);return r?r.get(k).asName():'';};
+const DANGEROUS_ACTIONS=new Set(['JavaScript','Launch','URI','SubmitForm','ImportData','ResetForm','GoToR','GoToE','Sound','Movie','SetOCGState','Rendition','Trans','GoTo3DView','Hide','Named']);
+function actionIsSafe(o){
+  const r=objDict(o);if(!r)return false;
+  // Only an internal GoTo survives. Everything else (JavaScript, URI,
+  // Launch, SubmitForm, remote GoTo, Named with a Next chain, ...) goes.
+  return r.get('S').asName()==='GoTo'&&r.get('Next').isNull();
+}
+function fieldTypeOf(r,depth=0){
+  if(!r||depth>20)return '';
+  const ft=r.get('FT').asName();if(ft)return ft;
+  const parent=objDict(r.get('Parent'));
+  return parent?fieldTypeOf(parent,depth+1):'';
+}
+function ocVisibilityMap(d,root){
+  const map=new Map();
+  const props=objDict(root.get('OCProperties'));if(!props)return map;
+  const ocgs=objResolve(props.get('OCGs'));
+  const config=objDict(props.get('D'));
+  const off=new Set(),on=new Set();
+  const collect=(arr,set)=>{const a=objResolve(arr);if(a&&a.isArray())a.forEach(v=>{if(v.isIndirect())set.add(v.asIndirect());});};
+  if(config){collect(config.get('OFF'),off);collect(config.get('ON'),on);}
+  const baseOff=config&&config.get('BaseState').asName()==='OFF';
+  if(ocgs&&ocgs.isArray()){
+    let layer=0;
+    ocgs.forEach(v=>{
+      let visible=baseOff?on.has(v.isIndirect()?v.asIndirect():-1):!off.has(v.isIndirect()?v.asIndirect():-1);
+      // MuPDF's own layer state is authoritative when it lines up.
+      try{if(layer<d.countLayers())visible=d.isLayerVisible(layer);}catch{}
+      layer++;
+      if(v.isIndirect())map.set(v.asIndirect(),visible);
+    });
+  }
+  return map;
+}
+function ocIsVisible(oc,map,depth=0){
+  if(!oc||oc.isNull()||depth>10)return true;
+  if(oc.isIndirect()&&map.has(oc.asIndirect()))return map.get(oc.asIndirect());
+  const r=objDict(oc);if(!r)return true;
+  const type=r.get('Type').asName();
+  if(type==='OCG')return oc.isIndirect()?(map.get(oc.asIndirect())??true):true;
+  if(type==='OCMD'||!r.get('OCGs').isNull()){
+    const list=objResolve(r.get('OCGs'));
+    const states=[];
+    if(list&&list.isArray())list.forEach(v=>states.push(ocIsVisible(v,map,depth+1)));
+    else if(list&&!list.isNull())states.push(ocIsVisible(list,map,depth+1));
+    if(!states.length)return true;
+    const policy=r.get('P').asName()||'AnyOn';
+    if(policy==='AllOn')return states.every(Boolean);
+    if(policy==='AnyOff')return states.some(s=>!s);
+    if(policy==='AllOff')return states.every(s=>!s);
+    return states.some(Boolean);
+  }
+  const ve=objResolve(r.get('VE'));
+  if(ve&&ve.isArray()&&ve.length){
+    const evalVE=(a,i)=>{
+      const head=a.get(i);
+      if(head.isName()){
+        const op=head.asName();let j=i+1;const vals=[];
+        while(j<a.length&&!(a.get(j).isName()&&['And','Or','Not'].includes(a.get(j).asName()))){vals.push(ocIsVisible(a.get(j),map,depth+1));j++;}
+        if(op==='Not')return !vals[0];
+        if(op==='And')return vals.every(Boolean);
+        return vals.some(Boolean);
+      }
+      return ocIsVisible(head,map,depth+1);
+    };
+    return evalVE(ve,0);
+  }
+  return true;
+}
+const annotHiddenFlags=r=>{const f=r.get('F');return f.isNumber()&&(f.asNumber()&35)!==0;}; // invisible|hidden|no-view
+function pruneFieldArray(d,arr,inheritedFT=''){
+  const kept=[];
+  const list=objResolve(arr);if(!list||!list.isArray())return kept;
+  list.forEach(f=>{
+    const r=objDict(f);if(!r)return;
+    const ft=r.get('FT').asName()||inheritedFT||fieldTypeOf(r);
+    if(ft==='Sig')return;
+    if(r.get('Subtype').asName()==='Widget'&&annotHiddenFlags(r))return;
+    const kids=objResolve(r.get('Kids'));
+    if(kids&&kids.isArray()&&kids.length){
+      const keptKids=pruneFieldArray(d,kids,ft);
+      if(keptKids.length){const a=d.newArray();keptKids.forEach(k=>a.push(k));r.put('Kids',a);}
+      else{
+        r.delete('Kids');
+        // A parent whose every kid was a signature/hidden widget is gone
+        // too, unless it is itself a visible merged widget.
+        if(r.get('Subtype').asName()!=='Widget')return;
+      }
+    }
+    kept.push(f);
+  });
+  return kept;
+}
+function pruneAnnots(d,page,ocMap){
+  const raw=page.get('Annots');if(raw.isNull())return;
+  const annots=objResolve(raw);if(!annots||!annots.isArray()){page.delete('Annots');return;}
+  const cropRaw=page.getInheritable('CropBox'),mediaRaw=page.getInheritable('MediaBox');
+  const boxOf=o=>{const a=objResolve(o);if(!a||!a.isArray()||a.length!==4)return null;const v=[0,1,2,3].map(i=>a.get(i).asNumber());return v.every(Number.isFinite)?[Math.min(v[0],v[2]),Math.min(v[1],v[3]),Math.max(v[0],v[2]),Math.max(v[1],v[3])]:null;};
+  const crop=boxOf(cropRaw)||boxOf(mediaRaw);
+  const kept=d.newArray();
+  annots.forEach(a=>{
+    const r=objDict(a);if(!r)return;
+    const subtype=r.get('Subtype').asName();
+    if(fieldTypeOf(r)==='Sig')return;
+    if(['FileAttachment','Sound','Movie','RichMedia','3D','Screen','PrinterMark','TrapNet','Projection'].includes(subtype))return;
+    if(annotHiddenFlags(r))return;
+    if(!r.get('OC').isNull()&&!ocIsVisible(r.get('OC'),ocMap))return;
+    const rect=boxOf(r.get('Rect'));
+    if(rect){
+      if(rect[2]-rect[0]<=0||rect[3]-rect[1]<=0)return;
+      if(crop&&(rect[2]<=crop[0]||rect[0]>=crop[2]||rect[3]<=crop[1]||rect[1]>=crop[3]))return;
+    }
+    if(subtype==='Link'){
+      const act=r.get('A');
+      if(!act.isNull()&&!actionIsSafe(act))return;
+      if(act.isNull()&&r.get('Dest').isNull())return;
+    }
+    kept.push(a);
+  });
+  if(kept.length)page.put('Annots',kept);else page.delete('Annots');
+}
+function stripSignatureInDoc(d){
+  const root=d.getTrailer().get('Root'),rootDict=objDict(root);
+  if(!rootDict)return;
+  rootDict.delete('Perms');rootDict.delete('DSS');rootDict.delete('Legal');
+  const acro=objDict(rootDict.get('AcroForm'));
+  if(acro){
+    acro.delete('SigFlags');
+    const fields=pruneFieldArray(d,acro.get('Fields'));
+    if(fields.length){const a=d.newArray();fields.forEach(f=>a.push(f));acro.put('Fields',a);}
+    else rootDict.delete('AcroForm');
+  }
+  const ocMap=ocVisibilityMap(d,rootDict);
+  for(let i=0;i<d.countPages();i++)pruneAnnots(d,d.findPage(i),ocMap);
+}
 // Remove every digital signature (and empty signature field) so the
 // edited copy carries no invalid signature. Visible page content,
-// including a signature picture, stays.
+// including a signature picture drawn on the page, stays; the signature
+// field/widget itself is removed wherever it is nested.
 export function stripDigitalSignature(bytes){
   const d=new pdf.PDFDocument(bytes);
   try{
     if(d.needsPassword())stop('protected');
     const info=signatureInfo(d);
     if(!info.signed&&!info.emptyField)return {bytes,removed:false};
-    const root=d.getTrailer().get('Root');
-    root.delete('Perms');
-    const resolveSafe=o=>o.isNull()?o:o.resolve();
-    const isSigField=o=>{
-      const r=resolveSafe(o);
-      if(!r.isDictionary())return false;
-      if(r.get('FT').asName()==='Sig')return true;
-      const parent=resolveSafe(r.get('Parent'));
-      return parent.isDictionary()&&parent.get('FT').asName()==='Sig';
-    };
-    const acro=root.get('AcroForm').isNull()?root.get('AcroForm'):root.get('AcroForm').resolve();
-    if(acro.isDictionary()){
-      acro.delete('SigFlags');
-      const fields=acro.get('Fields').isNull()?acro.get('Fields'):acro.get('Fields').resolve();
-      if(fields.isArray()){
-        const kept=d.newArray();
-        fields.forEach(f=>{if(!isSigField(f))kept.push(f);});
-        if(kept.length)acro.put('Fields',kept);else root.delete('AcroForm');
-      }
-    }
-    for(let i=0;i<d.countPages();i++){
-      const page=d.findPage(i),annotsRaw=page.get('Annots'),annots=annotsRaw.isNull()?annotsRaw:annotsRaw.resolve();
-      if(!annots.isArray())continue;
-      const kept=d.newArray();
-      annots.forEach(a=>{if(!isSigField(a))kept.push(a);});
-      if(kept.length)page.put('Annots',kept);else page.delete('Annots');
-    }
+    stripSignatureInDoc(d);
     const out=consume(d.saveToBuffer({incremental:'no',garbage:4,compress:'yes'}));
     return {bytes:out,removed:info.signed};
   }finally{d.destroy();}
 }
+// ---- Hidden content in content streams ----
+// Text a reader cannot see (invisible rendering mode, white on white,
+// black on black, zero alpha, microscopic, off-page, clipped away,
+// inside a switched-off layer, or painted over by an opaque cover) is
+// removed from the stream, not merely covered. Visible text, including
+// white text on a dark backdrop, stays.
+const matMul=(o,i)=>[o[0]*i[0]+o[2]*i[1],o[1]*i[0]+o[3]*i[1],o[0]*i[2]+o[2]*i[3],o[1]*i[2]+o[3]*i[3],o[0]*i[4]+o[2]*i[5]+o[4],o[1]*i[4]+o[3]*i[5]+o[5]];
+const matPt=(m,x,y)=>[m[0]*x+m[2]*y+m[4],m[1]*x+m[3]*y+m[5]];
+function cleanContentStream(s,{crop,resources,ocMap,pageLevel},shared=null){
+  if(/\bBI\b/.test(s))return null; // inline images: do not guess
+  let ts;try{ts=tokens(s);}catch{return null;}
+  const resDict=name=>resources?objDict(resources.get(name)):null;
+  const properties=resDict('Properties'),extGState=resDict('ExtGState'),xobjects=resDict('XObject');
+  // A Contents array is one logical stream: graphics state, backdrops
+  // and covers carry across members, so they are shared when given.
+  const edits=[],textOps=shared?shared.textOps:[],backdrops=shared?shared.backdrops:[];
+  let state=shared?shared.state:{ctm:[1,0,0,1,0,0],clip:crop?[...crop]:null,fill:[0,0,0],stroke:[0,0,0],cs:'DeviceGray',CS:'DeviceGray',alpha:1,strokeAlpha:1,tr:0,tz:100,fontSize:0,tm:[1,0,0,1,0,0],tlm:[1,0,0,1,0,0]};
+  const stack=shared?shared.stack:[],marked=shared?shared.marked:[];
+  let path=[],pendingClip=null,operands=[],nesting=0;
+  let removeFrom=shared?shared.removeFrom:-1,removeDepth=shared?shared.removeDepth:0;
+  const nums=ops=>ops.filter(t=>t.type==='number').map(t=>+t.v);
+  const colorOf=(vals,cs)=>{
+    if(cs==='DeviceGray'&&vals.length>=1)return[vals[0],vals[0],vals[0]];
+    if(cs==='DeviceRGB'&&vals.length>=3)return vals.slice(0,3);
+    if(cs==='DeviceCMYK'&&vals.length>=4){const[c,m,y,k]=vals;return[1-Math.min(1,c+k),1-Math.min(1,m+k),1-Math.min(1,y+k)];}
+    return null;
+  };
+  const pathBox=()=>{
+    if(!path.length)return null;
+    const pts=path.map(([x,y])=>matPt(state.ctm,x,y));
+    return[Math.min(...pts.map(p=>p[0])),Math.min(...pts.map(p=>p[1])),Math.max(...pts.map(p=>p[0])),Math.max(...pts.map(p=>p[1]))];
+  };
+  const intersect=(a,b)=>a&&b?[Math.max(a[0],b[0]),Math.max(a[1],b[1]),Math.min(a[2],b[2]),Math.min(a[3],b[3])]:a||b;
+  const covers=(box,pt)=>box&&pt[0]>=box[0]-1&&pt[0]<=box[2]+1&&pt[1]>=box[1]-1&&pt[1]<=box[3]+1;
+  const recordBackdrop=(box,color)=>{
+    if(!box||box[2]-box[0]<=0||box[3]-box[1]<=0)return;
+    backdrops.push({box,color});
+    // An opaque cover painted over earlier text hides it: remove that text.
+    if(color!==null||true){
+      for(const t of textOps){
+        if(t.dropped)continue;
+        if(box[0]<=t.box[0]+1&&box[1]<=t.box[1]+1&&box[2]>=t.box[2]-1&&box[3]>=t.box[3]-1){
+          t.dropped=true;t.edits.push({start:t.start,end:t.end,text:t.replacement});
+        }
+      }
+    }
+  };
+  const textHidden=(chars)=>{
+    if(!chars.trim())return false;
+    if(state.tr===3||state.tr===7)return true;
+    const scaleY=Math.hypot(state.tm[2],state.tm[3])*Math.hypot(state.ctm[2],state.ctm[3]);
+    const effSize=state.fontSize*(scaleY||1);
+    if(effSize>0&&effSize<1)return true;
+    if(Math.abs(state.tz)<2)return true;
+    const origin=matPt(state.ctm,...matPt(state.tm,0,0));
+    if(crop&&(origin[0]<crop[0]-Math.max(4,effSize)||origin[0]>crop[2]+4||origin[1]<crop[1]-Math.max(4,effSize*2)||origin[1]>crop[3]+Math.max(4,effSize)))return true;
+    if(state.clip&&!covers(state.clip,origin))return true;
+    const useStroke=state.tr===1||state.tr===2;
+    const alpha=state.tr===1?state.strokeAlpha:state.alpha;
+    if(alpha<0.02&&!(useStroke&&state.strokeAlpha>=0.02&&state.tr===2))return true;
+    const fg=state.tr===1?state.stroke:state.fill;
+    if(fg){
+      let bg=pageLevel?[1,1,1]:null,unknown=false;
+      for(const b of backdrops)if(covers(b.box,origin)){if(b.color===null)unknown=true;else{bg=b.color;unknown=false;}}
+      if(bg&&!unknown){
+        const dist=Math.hypot(fg[0]-bg[0],fg[1]-bg[1],fg[2]-bg[2]);
+        const strokeVisible=state.tr===2&&state.stroke&&Math.hypot(state.stroke[0]-bg[0],state.stroke[1]-bg[1],state.stroke[2]-bg[2])>0.15&&state.strokeAlpha>=0.02;
+        if(dist<0.06&&!strokeVisible)return true;
+      }
+    }
+    return false;
+  };
+  for(const t of ts){
+    if(t.type==='del'){
+      if(t.v==='['||t.v==='<<')nesting++;
+      else if(t.v===']'||t.v==='>>')nesting=Math.max(0,nesting-1);
+      operands.push(t);continue;
+    }
+    if(t.type!=='op'||nesting>0){operands.push(t);continue;}
+    const op=t.v,ops=operands;operands=[];
+    const start=ops.length?ops[0].start:t.start;
+    if(removeDepth>0){
+      if(op==='BDC'||op==='BMC')removeDepth++;
+      else if(op==='EMC'&&--removeDepth===0)edits.push({start:removeFrom,end:t.end,text:''});
+      continue;
+    }
+    if(op==='BDC'||op==='BMC'){
+      const tag=ops.find(x=>x.type==='name')?.v??'';
+      let kind='other';
+      if(op==='BDC'&&tag==='OC'){
+        const prop=ops[1];
+        let oc=null;
+        if(prop?.type==='name'&&properties)oc=properties.get(prop.v);
+        if(oc&&!ocIsVisible(oc,ocMap)){removeFrom=start;removeDepth=1;continue;}
+        kind='unwrap';
+      }else if(op==='BDC'&&ops.some(x=>x.type==='name'&&x.v==='ActualText'))kind='unwrap';
+      if(kind==='unwrap')edits.push({start,end:t.end,text:''});
+      marked.push(kind);continue;
+    }
+    if(op==='EMC'){
+      if(marked.pop()==='unwrap')edits.push({start,end:t.end,text:''});
+      continue;
+    }
+    const v=nums(ops);
+    switch(op){
+      case 'q':stack.push({...state,ctm:[...state.ctm],clip:state.clip?[...state.clip]:null,tm:[...state.tm],tlm:[...state.tlm]});break;
+      case 'Q':if(stack.length)state=stack.pop();break;
+      case 'cm':if(v.length===6)state.ctm=matMul(state.ctm,v);break;
+      case 'rg':state.fill=v.slice(0,3);break;
+      case 'RG':state.stroke=v.slice(0,3);break;
+      case 'g':state.fill=[v[0],v[0],v[0]];break;
+      case 'G':state.stroke=[v[0],v[0],v[0]];break;
+      case 'k':state.fill=colorOf(v,'DeviceCMYK');break;
+      case 'K':state.stroke=colorOf(v,'DeviceCMYK');break;
+      case 'cs':state.cs=ops.find(x=>x.type==='name')?.v??state.cs;break;
+      case 'CS':state.CS=ops.find(x=>x.type==='name')?.v??state.CS;break;
+      case 'sc':case 'scn':state.fill=colorOf(v,state.cs);break;
+      case 'SC':case 'SCN':state.stroke=colorOf(v,state.CS);break;
+      case 'gs':{
+        const name=ops.find(x=>x.type==='name')?.v;
+        const gs=name&&extGState?objDict(extGState.get(name)):null;
+        if(gs){
+          const ca=gs.get('ca'),CA=gs.get('CA');
+          if(ca.isNumber())state.alpha=ca.asNumber();
+          if(CA.isNumber())state.strokeAlpha=CA.asNumber();
+        }
+        break;
+      }
+      case 'Tr':if(v.length)state.tr=v[0];break;
+      case 'Tz':if(v.length)state.tz=v[0];break;
+      case 'Tf':if(v.length)state.fontSize=v.at(-1);break;
+      case 'BT':state.tm=[1,0,0,1,0,0];state.tlm=[1,0,0,1,0,0];break;
+      case 'Tm':if(v.length===6){state.tm=[...v];state.tlm=[...v];}break;
+      case 'Td':case 'TD':if(v.length===2){state.tlm=matMul(state.tlm,[1,0,0,1,v[0],v[1]]);state.tm=[...state.tlm];}break;
+      case 'T*':state.tlm=matMul(state.tlm,[1,0,0,1,0,-(state.fontSize*1.2||12)]);state.tm=[...state.tlm];break;
+      case 'm':case 'l':if(v.length===2)path.push([v[0],v[1]]);break;
+      case 'c':for(let i=0;i+1<v.length;i+=2)path.push([v[i],v[i+1]]);break;
+      case 'v':case 'y':for(let i=0;i+1<v.length;i+=2)path.push([v[i],v[i+1]]);break;
+      case 're':if(v.length===4)path.push([v[0],v[1]],[v[0]+v[2],v[1]+v[3]]);break;
+      case 'W':case 'W*':pendingClip=pathBox();break;
+      case 'n':if(pendingClip){state.clip=intersect(state.clip,pendingClip);pendingClip=null;}path=[];break;
+      case 'f':case 'F':case 'f*':case 'B':case 'B*':case 'b':case 'b*':{
+        if(pendingClip){state.clip=intersect(state.clip,pendingClip);pendingClip=null;}
+        if(state.alpha>=0.98)recordBackdrop(pathBox(),state.fill);
+        path=[];break;
+      }
+      case 'sh':recordBackdrop(crop?[...crop]:null,null);break; // shading: backdrop colour unknown
+      case 'S':case 's':if(pendingClip){state.clip=intersect(state.clip,pendingClip);pendingClip=null;}path=[];break;
+      case 'Do':{
+        const name=ops.find(x=>x.type==='name')?.v;
+        const xo=name&&xobjects?xobjects.get(name):null;
+        const xd=xo?objDict(xo):null;
+        let drop=false,box=null;
+        if(xd){
+          if(!xd.get('OC').isNull()&&!ocIsVisible(xd.get('OC'),ocMap))drop=true;
+          const bb=objResolve(xd.get('BBox'));
+          if(bb&&bb.isArray()&&bb.length===4){
+            const c=[0,1,2,3].map(i=>bb.get(i).asNumber());
+            const pts=[[c[0],c[1]],[c[2],c[1]],[c[0],c[3]],[c[2],c[3]]].map(p=>matPt(state.ctm,...p));
+            box=[Math.min(...pts.map(p=>p[0])),Math.min(...pts.map(p=>p[1])),Math.max(...pts.map(p=>p[0])),Math.max(...pts.map(p=>p[1]))];
+          }else{
+            const pts=[[0,0],[1,0],[0,1],[1,1]].map(p=>matPt(state.ctm,...p));
+            box=[Math.min(...pts.map(p=>p[0])),Math.min(...pts.map(p=>p[1])),Math.max(...pts.map(p=>p[0])),Math.max(...pts.map(p=>p[1]))];
+          }
+          if(crop&&box&&(box[2]<=crop[0]||box[0]>=crop[2]||box[3]<=crop[1]||box[1]>=crop[3]))drop=true;
+          if(state.alpha<0.02)drop=true;
+        }
+        if(drop)edits.push({start,end:t.end,text:''});
+        else if(box&&state.alpha>=0.98)recordBackdrop(box,null);
+        break;
+      }
+      case 'Tj':case 'TJ':case "'":case '"':{
+        const chars=ops.filter(x=>x.type==='string').map(x=>x.v).join('');
+        const replacement=op==="'"||op==='"'?'T*':'';
+        const origin=matPt(state.ctm,...matPt(state.tm,0,0));
+        const eff=Math.max(1,state.fontSize||12);
+        const width=Math.max(eff,chars.length*eff*0.55);
+        const box=[origin[0]-2,origin[1]-eff*0.35,origin[0]+width,origin[1]+eff*1.05];
+        const rec={start,end:t.end,replacement,box,dropped:false,edits};
+        textOps.push(rec);
+        if(textHidden(chars)){rec.dropped=true;edits.push({start,end:t.end,text:replacement});}
+        // Advance the text matrix roughly so following relative text and
+        // backdrop checks stay in the right place.
+        state.tm=matMul(state.tm,[1,0,0,1,width/Math.max(1,Math.hypot(state.ctm[0],state.ctm[1])),0]);
+        break;
+      }
+      default:break;
+    }
+  }
+  if(removeDepth>0&&removeFrom>=0&&removeFrom<s.length)edits.push({start:removeFrom,end:s.length,text:''});
+  if(shared){shared.state=state;shared.removeDepth=removeDepth;shared.removeFrom=removeDepth>0?0:-1;}
+  return edits;
+}
+function cleanHiddenContent(d,rootDict,ocMap){
+  const visited=new Set();
+  const boxOf=o=>{const a=objResolve(o);if(!a||!a.isArray()||a.length!==4)return null;const v=[0,1,2,3].map(i=>a.get(i).asNumber());return v.every(Number.isFinite)?[Math.min(v[0],v[2]),Math.min(v[1],v[3]),Math.max(v[0],v[2]),Math.max(v[1],v[3])]:null;};
+  const applyContentEdits=(obj,s,edits)=>{
+    if(!edits.length)return;
+    edits.sort((a,b)=>a.start-b.start);
+    let out='',pos=0;
+    for(const e of edits){if(e.start<pos)continue;out+=s.slice(pos,e.start)+e.text;pos=e.end;}
+    out+=s.slice(pos);
+    if(out!==s){try{obj.writeStream(raw(out));}catch{}}
+  };
+  const cleanStream=(obj,opts,shared=null)=>{
+    if(!obj||obj.isNull()||!obj.isStream())return;
+    let s;try{s=view(consume(obj.readStream()));}catch{return;}
+    if(s.length>LIMITS.stream)return;
+    const edits=cleanContentStream(s,opts,shared);
+    if(!edits)return;
+    if(shared){shared.pending.push({obj,s,edits});return;}
+    applyContentEdits(obj,s,edits);
+  };
+  const cleanForm=(obj,fallbackResources,depth)=>{
+    if(!obj||obj.isNull()||depth>8)return;
+    const key=obj.isIndirect()?obj.asIndirect():null;
+    if(key!==null){if(visited.has(key))return;visited.add(key);}
+    const dict=objDict(obj);if(!dict)return;
+    const resources=objDict(dict.get('Resources'))||fallbackResources;
+    cleanStream(obj,{crop:boxOf(dict.get('BBox')),resources,ocMap,pageLevel:false});
+    const xo=resources?objDict(resources.get('XObject')):null;
+    if(xo)xo.forEach(v=>{const vd=objDict(v);if(vd&&vd.get('Subtype').asName()==='Form')cleanForm(v,resources,depth+1);});
+  };
+  for(let i=0;i<d.countPages();i++){
+    const page=d.findPage(i);
+    const resources=objDict(page.getInheritable('Resources'));
+    const crop=boxOf(page.getInheritable('CropBox'))||boxOf(page.getInheritable('MediaBox'));
+    const contents=page.get('Contents');
+    const list=contents.isArray()?Array.from({length:contents.length},(_,j)=>contents.get(j)):[contents];
+    const shared={textOps:[],backdrops:[],stack:[],marked:[],pending:[],removeFrom:-1,removeDepth:0,
+      state:{ctm:[1,0,0,1,0,0],clip:crop?[...crop]:null,fill:[0,0,0],stroke:[0,0,0],cs:'DeviceGray',CS:'DeviceGray',alpha:1,strokeAlpha:1,tr:0,tz:100,fontSize:0,tm:[1,0,0,1,0,0],tlm:[1,0,0,1,0,0]}};
+    for(const c of list)cleanStream(c,{crop,resources,ocMap,pageLevel:true},shared);
+    for(const pending of shared.pending)applyContentEdits(pending.obj,pending.s,pending.edits);
+    const xo=resources?objDict(resources.get('XObject')):null;
+    if(xo)xo.forEach(v=>{const vd=objDict(v);if(vd&&vd.get('Subtype').asName()==='Form')cleanForm(v,resources,0);});
+    const annots=objResolve(page.get('Annots'));
+    if(annots&&annots.isArray())annots.forEach(a=>{
+      const ad=objDict(a);if(!ad)return;
+      const walkAP=o=>{
+        if(!o||o.isNull())return;
+        if(o.isStream()){cleanForm(o,resources,0);return;}
+        const dict=objDict(o);if(dict)dict.forEach(v=>walkAP(v));
+      };
+      walkAP(ad.get('AP'));
+    });
+  }
+}
 // Strict output hygiene (Yoni, 2027-01-01: strictest information security).
-// The edited copy carries no document metadata and no active content:
-// Info dictionary and XMP are removed, OpenAction/additional-actions are
-// removed, embedded files and document JavaScript name trees are removed,
-// and annotations that can run or fetch something (JavaScript, Launch, URI,
-// SubmitForm, ImportData, remote GoTo, file attachments, rich media) are
-// stripped. Visible page content, ordinary form fields and internal links
-// stay. Applied to every edit result before it can be downloaded.
+// Applied to every edit result before it can be downloaded: no metadata,
+// no JavaScript or other active actions anywhere (document, page, form
+// field, widget, outline, annotation), no embedded/associated files, no
+// digital signature, no hidden text. Visible page content, ordinary form
+// fields with their values, and internal GoTo links stay.
 export function sanitizeOutput(bytes){
   const d=new pdf.PDFDocument(bytes);
   try{
     if(d.needsPassword())return bytes;
-    const trailer=d.getTrailer(),root=trailer.get('Root');
-    trailer.delete('Info');
-    for(const k of ['Metadata','OpenAction','AA','Perms','PieceInfo'])root.delete(k);
-    const names=root.get('Names');
-    if(!names.isNull()){
-      const n=names.resolve();
-      if(n.isDictionary()){n.delete('EmbeddedFiles');n.delete('JavaScript');}
-    }
-    const acro=root.get('AcroForm');
-    if(!acro.isNull()){
-      const a=acro.resolve();
-      if(a.isDictionary()){a.delete('XFA');a.delete('AA');}
-    }
-    const dangerous=new Set(['JavaScript','Launch','URI','SubmitForm','ImportData','GoToR','GoToE','Sound','Movie','SetOCGState','Rendition','Trans','GoTo3DView']);
-    const badAnnot=a=>{
-      const r=a.isNull()?a:a.resolve();
-      if(!r.isDictionary())return true;
-      if(['FileAttachment','Sound','Movie','RichMedia','3D','Screen'].includes(r.get('Subtype').asName()))return true;
-      const act=r.get('A');
-      if(!act.isNull()){
-        const ad=act.resolve();
-        if(ad.isDictionary()&&dangerous.has(ad.get('S').asName()))return true;
+    const trailer=d.getTrailer(),root=trailer.get('Root'),rootDict=objDict(root);
+    if(!rootDict)return bytes;
+    const ocMap=ocVisibilityMap(d,rootDict);
+    // 1. Signatures and dangerous/hidden annotations and fields.
+    stripSignatureInDoc(d);
+    // 2. Hidden text in page / form / appearance content streams.
+    cleanHiddenContent(d,rootDict,ocMap);
+    // 3. Catalog-level removals.
+    for(const k of ['Metadata','OpenAction','AA','Perms','DSS','PieceInfo','AF','Collection','Legal','Requirements','OCProperties','NeedsRendering','UR','UR3'])
+      rootDict.delete(k);
+    if(rootDict.get('PageMode').asName()==='UseAttachments')rootDict.put('PageMode',d.newName('UseNone'));
+    const names=objDict(rootDict.get('Names'));
+    if(names){names.delete('EmbeddedFiles');names.delete('JavaScript');if(!names.length)rootDict.delete('Names');}
+    const acro=objDict(rootDict.get('AcroForm'));
+    if(acro){acro.delete('XFA');acro.delete('AA');acro.delete('CO');acro.delete('SigFlags');}
+    // 4. Every reachable dictionary: strip active/attachment/hidden keys.
+    const DELETE_KEYS=['AA','PA','AF','EF','FS','EmbeddedFiles','JavaScript','JS','XFA','CO','SigFlags','Perms','DSS','OCProperties','OpenAction','Metadata','PieceInfo','Thumb','ByteRange','DocMDP','FieldMDP','ActualText','Alt','Legal','Collection','Requirements','UR','UR3','AFRelationship','OC','Trans'];
+    const visited=new Set(),pending=[trailer];
+    let guard=0;
+    while(pending.length&&guard++<200000){
+      const o=pending.pop();
+      if(!o||o.isNull())continue;
+      if(o.isIndirect()){const id=o.asIndirect();if(visited.has(id))continue;visited.add(id);}
+      const r=objDict(o);
+      if(r){
+        const entries=[];try{r.forEach((v,k)=>entries.push([k,v]));}catch{}
+        for(const k of DELETE_KEYS)try{r.delete(k);}catch{}
+        for(const key of ['A','Next']){
+          const act=r.get(key);
+          if(!act.isNull()){
+            const list=objResolve(act);
+            if(list&&list.isArray()){
+              const kept=d.newArray();let any=false;
+              list.forEach(x=>{if(actionIsSafe(x)){kept.push(x);any=true;}});
+              if(any)r.put(key,kept);else r.delete(key);
+            }else if(!actionIsSafe(act))r.delete(key);
+          }
+        }
+        for(const [k,v] of entries)if(!DELETE_KEYS.includes(k)&&k!=='A'&&k!=='Next')pending.push(v);
+      }else{
+        const a=objResolve(o);
+        if(a&&a.isArray())a.forEach(v=>pending.push(v));
       }
-      return false;
-    };
-    for(let i=0;i<d.countPages();i++){
-      const page=d.findPage(i);
-      page.delete('AA');page.delete('PieceInfo');page.delete('Metadata');
-      const annotsRaw=page.get('Annots');
-      if(annotsRaw.isNull())continue;
-      const annots=annotsRaw.resolve();
-      if(!annots.isArray())continue;
-      const kept=d.newArray();
-      annots.forEach(a=>{
-        if(badAnnot(a))return;
-        const r=a.resolve();
-        if(r.isDictionary()){r.delete('AA');r.delete('PA');}
-        kept.push(a);
-      });
-      if(kept.length)page.put('Annots',kept);else page.delete('Annots');
     }
+    // 5. Neutralise any remaining dangerous object, reachable or not, so
+    // nothing survives through an unexpected reference. Garbage
+    // collection then drops the emptied orphans from the file.
+    for(let i=1;i<d.countObjects();i++){
+      let o;try{o=d.newIndirect(i);}catch{continue;}
+      const r=objDict(o);if(!r)continue;
+      const type=r.get('Type').asName(),s=r.get('S').asName(),ft=r.get('FT').asName();
+      const dangerous=type==='Sig'||type==='EmbeddedFile'||type==='Filespec'||ft==='Sig'||DANGEROUS_ACTIONS.has(s)||!r.get('ByteRange').isNull();
+      if(!dangerous)continue;
+      if(o.isStream()){try{o.writeStream('');}catch{}}
+      const keys=[];try{r.forEach((v,k)=>keys.push(k));}catch{}
+      for(const k of keys)try{r.delete(k);}catch{}
+    }
+    // Clear MuPDF's cached metadata last, or the writer puts the Info
+    // dictionary (and document ID) back on save.
+    for(const k of ['Title','Author','Subject','Keywords','Creator','Producer','CreationDate','ModDate','Trapped'])
+      try{d.setMetaData(k,'');}catch{}
+    const freshTrailer=d.getTrailer();freshTrailer.delete('Info');freshTrailer.delete('ID');
     return consume(d.saveToBuffer({incremental:'no',garbage:4,compress:'yes'}));
   }finally{d.destroy();}
 }

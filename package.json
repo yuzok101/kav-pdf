@@ -8,7 +8,7 @@
     "build:preview": "vite build --mode preview",
     "test:core": "node test/core-browser.mjs",
     "test:word-font": "node test/word-font.mjs",
-    "test": "node test/word-font.mjs && node test/fragmented.mjs && node test/complex-doc.mjs && node test/overlap-doc.mjs && node test/bold-reflow.mjs && node test/dates-delete-sequence.mjs && node test/signature.mjs && node test/signed-doc.mjs && node test/table.mjs && node test/dense-form.mjs",
+    "test": "node test/word-font.mjs && node test/fragmented.mjs && node test/complex-doc.mjs && node test/overlap-doc.mjs && node test/bold-reflow.mjs && node test/dates-delete-sequence.mjs && node test/signature.mjs && node test/signed-doc.mjs && node test/table.mjs && node test/dense-form.mjs && node test/security-output.mjs",
     "test:fragmented": "node test/fragmented.mjs",
     "test:complex": "node test/complex-doc.mjs",
     "test:overlap": "node test/overlap-doc.mjs",
@@ -17,7 +17,8 @@
     "test:signed": "node test/signed-doc.mjs",
     "test:table": "node test/table.mjs",
     "test:dense": "node test/dense-form.mjs",
-    "test:ui-dense": "node test/ui-dense.mjs"
+    "test:ui-dense": "node test/ui-dense.mjs",
+    "test:security": "node test/security-output.mjs"
   },
   "dependencies": {
     "bidi-js": "1.1.0",

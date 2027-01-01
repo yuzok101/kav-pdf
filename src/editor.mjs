@@ -194,7 +194,7 @@ async function showInventory(container,bytes,still=()=>true){
  const xml=knownXmp(r.xmpXml);
  for(const e of [...r.entries,...(xml?.entries??[]).map(x=>({...x,xmp:true}))]){
   const name=(e.xmp?'XMP · ':'')+(auditLabels[e.key]??e.key);
-  const li=node('li');const title=`${name}: ${e.present?'נמצא':'לא נמצא'}${e.planned?'':' (מחוץ להיקף ההסרה המתוכנן)'}`;
+  const li=node('li');const title=`${name}: ${e.present?'נמצא':'לא נמצא'}`;
   if(e.present&&e.value!==null){
    const reveal=node('details',undefined,'audit-field');reveal.append(node('summary',`${title} · הצגת הערך`));
    reveal.addEventListener('toggle',()=>{const current=reveal.querySelector('bdi');if(reveal.open&&!current)reveal.append(node('bdi',e.value||'ערך ריק'));else if(!reveal.open)current?.remove();});
@@ -202,12 +202,14 @@ async function showInventory(container,bytes,still=()=>true){
   }else li.textContent=title+(e.present?' · ערך לא נבדק':'' );
   list.append(li);
  }
- item('מזהה מסמך (מחוץ להיקף ההסרה המתוכנן)',r.documentId?'נמצא; הערך לא נבדק':'לא נמצא בשדה שנבדק');
+ item('מזהה מסמך',r.documentId?'נמצא; הערך לא נבדק':'לא נמצא');
  item('חבילת XMP במסמך',xml?(xml.extra?'נמצאה; זוהו גם שדות מחוץ לרשימה, בלי להציג ערכים שלהם':'נמצאה; נבדקו רק השדות המוכרים ברשימה'):r.xmp?'נמצאה; לא הצלחנו לבדוק את שדות החבילה הזו':'לא נמצאה במיקום שנבדק');
- item('קבצים ברשימת המצורפים של המסמך (מחוץ להיקף ההסרה המתוכנן)',r.namedAttachments===null?'לא נבדק בהצלחה':String(r.namedAttachments));
- item('קבצים משויכים ברמת המסמך',r.associatedFiles?'נמצא רישום; התוכן לא נבדק':'לא נמצא רישום במיקום שנבדק');
- item('תמונות ממוזערות מוטמעות (מחוץ להיקף ההסרה המתוכנן)',r.thumbPages.length?`עמודים ${r.thumbPages.map(i=>i+1).join(', ')}`:'לא נמצאו בשדות שנבדקו');
- container.replaceChildren(...(r.editLimit?[node('p','אפשר להציג דוח חלקי בלבד. הקובץ הזה לא נפתח לעריכה.','small')]:[]),list,node('p','לא בדקנו תוכן של מצורפים, מידע בתוך התמונות, חבילות XMP שלא נתמכות, או רישומים במיקומים אחרים. לא הסרנו דבר.','small'));
+ item('קבצים מצורפים במסמך',r.namedAttachments===null?'לא נבדק בהצלחה':String(r.namedAttachments));
+ item('קבצים משויכים ברמת המסמך',r.associatedFiles?'נמצא רישום; התוכן לא נבדק':'לא נמצא');
+ item('JavaScript או פעולות אוטומטיות',r.javascript?'נמצאו במסמך':'לא נמצאו');
+ item('חתימה דיגיטלית',r.signature?'נמצאה במסמך':'לא נמצאה');
+ item('תמונות ממוזערות מוטמעות',r.thumbPages.length?`עמודים ${r.thumbPages.map(i=>i+1).join(', ')}`:'לא נמצאו בשדות שנבדקו');
+ container.replaceChildren(...(r.editLimit?[node('p','אפשר להציג דוח חלקי בלבד. הקובץ הזה לא נפתח לעריכה.','small')]:[]),list,node('p','בעותק הערוך שמורידים מהאתר מוסרים מטא־דאטה, JavaScript ופעולות, קבצים מצורפים וחתימה דיגיטלית. לא בדקנו מידע בתוך התמונות עצמן.','small'));
 }
 async function extractText(all){
  if(!doc||!ready||phase)return;clearText();const stamp=txtEpoch,where=!all&&showSource?base:doc;
@@ -1037,6 +1039,12 @@ $('paper-inner').addEventListener('click',async e=>{
   const r=await query('word',{bytes:doc.bytes,index:selection,x,y},12000);
   if(stamp!==generation||!doc)return;
   if(!r.ok){
+    // A page WITH a text layer never triggers OCR (it only slows dense
+    // pages down): the click simply missed every word.
+    if(p.text){
+      notice('לא נמצאה מילה קריאה במקום הזה. אפשר ללחוץ על מילה או קרוב אליה — היא תודגש במעבר העכבר.',true);
+      return;
+    }
     // No readable word from the text layer. Diagnose why and learn:
     // a scanned page gets local Hebrew OCR (loaded only now), its
     // words become clickable/hoverable, and the nearest one opens.
@@ -1266,6 +1274,7 @@ function nearestFrom(words,x,y){
 // makes the recognised words hoverable/clickable like real text.
 async function ocrWordsForPage(){
  if(!doc)return[];
+ if(doc.pages[selection]?.text)return[]; // text layer present: never OCR
  const key=generation+':'+selection;
  if(ocrCache.has(key))return ocrCache.get(key);
  const p=doc.pages[selection];
